@@ -60,6 +60,36 @@ export const STAGE_COLORS = {
   'Mất cơ hội': 'bg-red-100 text-red-700',
 };
 
+// Nhịp đặt đơn (BI)
+export const BI_STATUSES = ['Ngưng đặt', 'Trễ đơn', 'Đến hạn', 'Đúng nhịp', 'Ít dữ liệu'];
+export const BI_STATUS_COLORS = {
+  'Đúng nhịp': 'badge-green',
+  'Đến hạn': 'badge-yellow',
+  'Trễ đơn': 'badge-red',
+  'Ngưng đặt': 'badge-gray',
+  'Ít dữ liệu': 'badge-blue',
+};
+export const DELIVERY_OUTCOMES = {
+  on_time: { label: 'Đúng hạn', cls: 'badge-green' },
+  late_carrier: { label: 'NT giao trễ', cls: 'badge-red' },
+  late_internal: { label: 'Chọn DV chưa phù hợp', cls: 'badge-purple' },
+  pending: { label: 'Chưa có KQ', cls: 'badge-gray' },
+};
+export const SKU_FLAGS = {
+  dang_ban: { label: 'Đang bán', cls: 'badge-green' },
+  giam: { label: 'Giảm', cls: 'badge-yellow' },
+  cham: { label: 'Chậm', cls: 'badge-red' },
+  it_mua: { label: 'Ít mua', cls: 'badge-gray' },
+  moi: { label: 'Mới', cls: 'badge-blue' },
+};
+// Giá trị gọn cho bảng: 1.2 tỷ / 345 tr
+export const formatShortMoney = (v) => {
+  const n = Number(v) || 0;
+  if (Math.abs(n) >= 1e9) return `${(n / 1e9).toFixed(1)} tỷ`;
+  if (Math.abs(n) >= 1e6) return `${Math.round(n / 1e6).toLocaleString('vi-VN')} tr`;
+  return n.toLocaleString('vi-VN');
+};
+
 export const formatCurrency = (v) => new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(v || 0);
 export const formatDate = (d) => d ? new Date(d).toLocaleDateString('vi-VN') : '—';
 export const formatDateTime = (d) => d ? new Date(d).toLocaleString('vi-VN') : '—';

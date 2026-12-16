@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { customersApi, callLogsApi, followUpsApi, pipelineApi } from '../api';
 import { useAuth } from '../context/AuthContext';
 import Modal from '../components/common/Modal';
+import CustomerBiTab from '../components/CustomerBiTab';
 import { STATUS_COLORS, CALL_RESULT_COLORS, FOLLOW_STATUS_COLORS, POTENTIAL_COLORS, STAGE_COLORS,
   CALL_RESULTS, NEXT_ACTIONS, FOLLOW_UP_TYPES, PIPELINE_STAGES, CUSTOMER_STATUSES,
   formatDate, formatDateTime, formatCurrency } from '../utils/constants';
@@ -88,7 +89,7 @@ export default function CustomerDetail() {
       {/* Tabs */}
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
         <div className="flex border-b border-gray-200 overflow-x-auto">
-          {[{ key: 'timeline', label: '⏱ Timeline' }, { key: 'calls', label: '📞 Cuộc gọi' }, { key: 'followups', label: '🔔 Follow-up' }, { key: 'opportunities', label: '💼 Pipeline' }].map(tab => (
+          {[{ key: 'timeline', label: '⏱ Timeline' }, { key: 'calls', label: '📞 Cuộc gọi' }, { key: 'followups', label: '🔔 Follow-up' }, { key: 'opportunities', label: '💼 Pipeline' }, { key: 'bi', label: '📦 Nhịp đặt đơn' }].map(tab => (
             <button key={tab.key} onClick={() => setActiveTab(tab.key)}
               className={`px-5 py-3 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${activeTab === tab.key ? 'border-primary-600 text-primary-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
               {tab.label}
@@ -162,6 +163,8 @@ export default function CustomerDetail() {
                 ))}
             </div>
           )}
+
+          {activeTab === 'bi' && <CustomerBiTab customerId={id} />}
 
           {activeTab === 'opportunities' && (
             <div className="space-y-2">

@@ -10,6 +10,8 @@ const NAV_ITEMS = [
   { path: '/call-logs', icon: '📞', label: 'Cuộc gọi' },
   { path: '/follow-ups', icon: '🔔', label: 'Follow-up', badge: true },
   { path: '/pipeline', icon: '💼', label: 'Pipeline' },
+  { path: '/order-rhythm', icon: '📦', label: 'Nhịp đặt đơn' },
+  { path: '/sale-kpi', icon: '🎯', label: 'KPI Sale' },
   { path: '/reports', icon: '📈', label: 'Báo cáo' },
   { path: '/users', icon: '👤', label: 'Người dùng', adminOnly: true },
   { path: '/areas', icon: '🗺️', label: 'Khu vực', adminOnly: true },

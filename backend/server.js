@@ -33,6 +33,7 @@ app.use('/api/pipeline', require('./src/routes/pipeline'));
 app.use('/api/dashboard', require('./src/routes/dashboard'));
 app.use('/api/reports', require('./src/routes/reports'));
 app.use('/api/settings', require('./src/routes/settings'));
+app.use('/api/bi', require('./src/routes/bi'));
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', version: '1.0.0' }));
 
@@ -67,6 +68,9 @@ async function startServer() {
     try { await db.run('ALTER TABLE customers ADD COLUMN sales_channel TEXT'); } catch {}
     try { await db.run('ALTER TABLE customers ADD COLUMN segment TEXT'); } catch {}
     try { await db.run('ALTER TABLE customers ADD COLUMN chain_system TEXT'); } catch {}
+
+    // Migration: bảng BI (nhịp đặt đơn từ Power BI) + cột customers.bi_channel
+    await require('./src/services/biSync').ensureTables();
 
     // Migration: create lookup_values table if not exist
     await db.run(`CREATE TABLE IF NOT EXISTS lookup_values (
@@ -196,6 +200,26 @@ async function startServer() {
     }
   } catch (err) {
     console.error('Seed warning:', err.message);
+  }
+
+  // Tự đồng bộ BI mỗi ngày (chỉ khi BI_AUTO_SYNC=1 và đã cấu hình Power BI). Kiểm tra mỗi giờ,
+  // chạy nếu lần đồng bộ thành công gần nhất đã quá 20 giờ.
+  if (process.env.BI_AUTO_SYNC === '1') {
+    const bi = require('./src/services/biSync');
+    const { isConfigured } = require('./src/services/powerbi');
+    const tick = async () => {
+      try {
+        if (!isConfigured() || bi.isRunning()) return;
+        const db = await require('./src/config/database').getDb();
+        const last = await db.get("SELECT finished_at FROM bi_sync_log WHERE status='ok' ORDER BY id DESC LIMIT 1");
+        if (!last || Date.now() - new Date(last.finished_at).getTime() > 20 * 3600 * 1000) {
+          const r = await bi.sync();
+          console.log('🔄 BI auto-sync:', r.message);
+        }
+      } catch (e) { console.error('BI auto-sync lỗi:', e.message); }
+    };
+    setTimeout(tick, 30_000);
+    setInterval(tick, 3600 * 1000);
   }
 
   app.listen(PORT, () => {
