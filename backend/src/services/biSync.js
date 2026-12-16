@@ -219,9 +219,17 @@ SUMMARIZE(
     // SKU + doanh thu theo sale: cũng tách lỗi riêng
     try {
       const sk = await biSales.syncSalesAndSku(db);
-      message += ` SKU: ${sk.sku_rows} cặp điểm bán×SKU; gắn ${sk.owners}/${sk.stores} điểm bán cho ${sk.reps} sale; ${sk.targets} mốc chỉ tiêu.`;
+      const o = sk.owner_sources;
+      message += ` SKU: ${sk.sku_rows} cặp điểm bán×SKU; gắn ${sk.owners}/${sk.stores} điểm bán cho ${sk.reps} sale (DMS ${o.dms}, theo doanh thu ${o.sales}, gán tay ${o.manual}); ${sk.targets} mốc chỉ tiêu; công nợ ${sk.debt_stores} điểm.`;
     } catch (e) {
       message += ` Cảnh báo — chưa đồng bộ được SKU/doanh thu sale: ${e.message}`;
+    }
+    // Đóng các việc nhắc đơn đã có đơn mới
+    try {
+      const closed = await require('./biLoop').reconcile(db);
+      if (closed) message += ` ${closed} việc nhắc đơn đã ra đơn.`;
+    } catch (e) {
+      message += ` Cảnh báo — chưa đối chiếu việc nhắc đơn: ${e.message}`;
     }
     await db.run('UPDATE bi_sync_log SET finished_at=?, status=?, stores=?, message=? WHERE id=?', [new Date().toISOString(), 'ok', n, message, log.lastID]);
     return { stores: n, rows: rows.length, message };

@@ -41,7 +41,27 @@ function SkuCell({ k, onClick }) {
   return onClick ? <button type="button" onClick={onClick} className="hover:opacity-80 text-left">{body}</button> : body;
 }
 
-export default function BiStoreTable({ stores, showChain = true, onPickStore, onPickSku }) {
+const SOURCE_LABEL = { manual: 'Gán tay', dms: 'Theo DMS (BI)', sales: 'Suy ra từ doanh thu' };
+
+function OwnerCell({ s, reps, onAssign }) {
+  if (onAssign && reps) {
+    return (
+      <select className="input py-1 text-xs w-36" value={s.owner_rep || ''} onChange={e => onAssign(s, e.target.value)} title={SOURCE_LABEL[s.owner_source] || 'Chưa gán'}>
+        <option value="">{s.owner_rep ? '↺ Về dữ liệu BI' : '(Chưa gán)'}</option>
+        {reps.map(r => <option key={r.code} value={r.code}>{r.name}</option>)}
+      </select>
+    );
+  }
+  if (!s.owner_rep) return <span className="text-gray-300">—</span>;
+  return <span className="text-xs" title={SOURCE_LABEL[s.owner_source] || ''}>{s.rep_name || s.owner_rep}{s.owner_source === 'manual' && ' ✎'}</span>;
+}
+
+function Debt({ d }) {
+  if (!d || !d.total) return <span className="text-gray-300">—</span>;
+  return <span className={d.overdue > 0 ? 'text-xs font-medium text-red-600' : 'text-xs'} title={`Dư nợ ${formatShortMoney(d.total)}, quá hạn ${formatShortMoney(d.overdue)}`}>{formatShortMoney(d.overdue > 0 ? d.overdue : d.total)}{d.overdue > 0 && ' QH'}</span>;
+}
+
+export default function BiStoreTable({ stores, showChain = true, onPickStore, onPickSku, reps, onAssign, onContacts }) {
   if (!stores?.length) return <p className="text-gray-400 text-sm text-center py-8">Không có điểm bán nào</p>;
   return (
     <div className="table-container">
@@ -54,6 +74,9 @@ export default function BiStoreTable({ stores, showChain = true, onPickStore, on
             <th>Đơn cuối</th>
             <th>Dự kiến đặt tiếp</th>
             <th>Trạng thái</th>
+            <th>Sale phụ trách</th>
+            <th title="Số người liên hệ (SĐT) đã gắn với điểm bán">SĐT</th>
+            <th title="Công nợ quá hạn (hoặc tổng dư nợ nếu chưa quá hạn)">Công nợ</th>
             <th title="Doanh thu 3 tháng gần nhất so với 3 tháng trước đó">Xu hướng 3T</th>
             <th title="Số vận đơn giao trễ / đã có kết quả trong 90 ngày gần nhất của dữ liệu vận đơn">Giao hàng</th>
             <th>SKU</th>
@@ -79,6 +102,13 @@ export default function BiStoreTable({ stores, showChain = true, onPickStore, on
                 {s.days_overdue > 0 && <div className="text-xs text-red-600">trễ {s.days_overdue} ngày</div>}
               </td>
               <td><span className={BI_STATUS_COLORS[s.status] || 'badge-gray'}>{s.status}</span></td>
+              <td><OwnerCell s={s} reps={reps} onAssign={onAssign} /></td>
+              <td>
+                <button type="button" onClick={onContacts ? () => onContacts(s) : undefined} className={`text-xs ${s.contacts ? 'text-primary-600' : 'text-red-500'}`}>
+                  {s.contacts ? `☎ ${s.contacts}` : '＋ thêm'}
+                </button>
+              </td>
+              <td><Debt d={s.debt} /></td>
               <td><Trend pct={s.trend_pct} /></td>
               <td><Delivery d={s.delivery} onClick={onPickStore && s.delivery ? () => onPickStore(s) : undefined} /></td>
               <td><SkuCell k={s.sku} onClick={onPickSku && s.sku ? () => onPickSku(s) : undefined} /></td>

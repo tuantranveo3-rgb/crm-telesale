@@ -81,8 +81,7 @@ export default function SaleKpi() {
         <div>
           <h1 className="text-xl font-bold">🎯 KPI Sale — doanh thu MT</h1>
           <p className="text-xs text-gray-500 mt-1">
-            Doanh thu từ BI mảng sale, gắn cho <strong>sale chủ điểm bán</strong> (sale có doanh thu lớn nhất ở điểm bán đó — ưu tiên 6 tháng gần nhất).
-            Gắn theo điểm bán vì cột "Nhân viên KD" trong dữ liệu bán hàng bị trống ở nhiều dòng, nhất là từ T11.
+            Doanh thu từ BI mảng sale, tính cho <strong>sale phụ trách điểm bán</strong>: lấy từ bảng điểm bán DMS của BI, Admin/Manager có thể gán lại tay ở trang Nhịp đặt đơn. Toàn bộ doanh thu của điểm bán được ghi cho sale phụ trách điểm đó.
           </p>
         </div>
         {data && (
@@ -124,7 +123,7 @@ export default function SaleKpi() {
                     return (
                       <Fragment key={key}>
                         <tr className="cursor-pointer hover:bg-gray-50" onClick={() => setOpen(open === key ? null : key)}>
-                          <td className="font-medium">{open === key ? '▾' : '▸'} {r.rep || <span className="text-gray-400">(Chưa gán sale)</span>}</td>
+                          <td className="font-medium">{open === key ? '▾' : '▸'} {r.rep ? <>{r.rep_name} <span className="text-xs text-gray-400 font-mono">{r.rep}</span></> : <span className="text-gray-400">(Chưa gán sale)</span>}</td>
                           <td>{r.crm_user ? <span title={r.crm_user.linked_by === 'manual' ? 'Gắn tay' : 'Tự khớp theo tên'}>{r.crm_user.full_name}</span> : <span className="text-gray-300">—</span>}</td>
                           <td className="text-right">{r.stores}</td>
                           <td className="text-right whitespace-nowrap font-medium">{formatShortMoney(r.revenue_month)}</td>
@@ -157,8 +156,8 @@ export default function SaleKpi() {
                       <div key={u.user_id} className="flex items-center gap-3 text-sm">
                         <span className="w-48">{u.full_name} <span className="text-xs text-gray-400">({u.role})</span></span>
                         <select className="input w-auto" value={u.bi_rep || ''} onChange={e => link(u.user_id, e.target.value)}>
-                          <option value="">{auto ? `Tự khớp: ${auto.rep}` : 'Tự khớp theo tên (chưa khớp)'}</option>
-                          {(data.reps || []).map(r => <option key={r} value={r}>{r}</option>)}
+                          <option value="">{auto ? `Tự khớp: ${auto.rep_name}` : 'Tự khớp theo tên (chưa khớp)'}</option>
+                          {(data.reps || []).map(r => <option key={r.code} value={r.code}>{r.name} ({r.code})</option>)}
                         </select>
                       </div>
                     );
