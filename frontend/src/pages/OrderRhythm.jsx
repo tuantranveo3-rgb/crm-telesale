@@ -5,6 +5,8 @@ import { biApi } from '../api';
 import { useAuth } from '../context/AuthContext';
 import BiStoreTable from '../components/BiStoreTable';
 import StoreContactsModal from '../components/StoreContactsModal';
+import Modal from '../components/common/Modal';
+import { StoreSkuPanel } from '../components/SkuPanels';
 import { BI_STATUSES, BI_STATUS_COLORS, formatDate, formatDateTime } from '../utils/constants';
 
 const PAGE_SIZE = 50;
@@ -18,6 +20,7 @@ export default function OrderRhythm() {
   const [page, setPage] = useState(1);
   const [rep, setRep] = useState('');
   const [contactStore, setContactStore] = useState(null);
+  const [skuStore, setSkuStore] = useState(null);
 
   const { data: st } = useQuery({ queryKey: ['bi-status'], queryFn: biApi.status, refetchInterval: (query) => (query.state.data?.running ? 3000 : false) });
   const { data: channels } = useQuery({ queryKey: ['bi-channels'], queryFn: biApi.channels });
@@ -132,7 +135,7 @@ export default function OrderRhythm() {
         <div className="flex items-center justify-center h-40"><div className="w-8 h-8 border-4 border-primary-600 border-t-transparent rounded-full animate-spin" /></div>
       ) : (
         <>
-          <BiStoreTable stores={pageRows} reps={canManage ? data?.reps : undefined} onAssign={canManage ? handleAssign : undefined} onContacts={setContactStore} />
+          <BiStoreTable stores={pageRows} reps={canManage ? data?.reps : undefined} onAssign={canManage ? handleAssign : undefined} onContacts={setContactStore} onPickSku={setSkuStore} />
           {totalPages > 1 && (
             <div className="flex items-center justify-between text-sm text-gray-600">
               <span>{filtered.length} điểm bán · trang {page}/{totalPages}</span>
@@ -144,6 +147,9 @@ export default function OrderRhythm() {
           )}
         </>
       )}
+      <Modal open={!!skuStore} onClose={() => setSkuStore(null)} title={skuStore ? `SKU — ${skuStore.store_name}` : ""} size="xl">
+        {skuStore && <StoreSkuPanel store={skuStore} onClose={() => setSkuStore(null)} />}
+      </Modal>
       {contactStore && <StoreContactsModal store={contactStore} onClose={() => { setContactStore(null); qc.invalidateQueries({ queryKey: ['bi-stores'] }); }} />}
     </div>
   );
