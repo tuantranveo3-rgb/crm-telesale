@@ -1,0 +1,265 @@
+const express = require('express');
+const { getDb } = require('../config/database');
+const { authenticate, authorize } = require('../middleware/auth');
+const { isConfigured, getConfig } = require('../services/powerbi');
+const bi = require('../services/biSync');
+const biSales = require('../services/biSales');
+
+const router = express.Router();
+const FU_PREFIX = '[BI nhắc đơn]';
+const isSale = (u) => u.role === 'Sale' || u.role === 'Telesale';
+
+// Trạng thái cấu hình + lần đồng bộ gần nhất
+router.get('/status', authenticate, async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const last = await db.get('SELECT * FROM bi_sync_log ORDER BY id DESC LIMIT 1');
+    const lastOk = await db.get("SELECT * FROM bi_sync_log WHERE status='ok' ORDER BY id DESC LIMIT 1");
+    const cnt = await db.get('SELECT COUNT(*) AS c FROM bi_stores');
+    const ship = await db.get('SELECT COUNT(*) AS c FROM bi_shipments');
+    res.json({
+      shipments: ship.c,
+      shipments_as_of: await bi.deliveryAsOf(db),
+      configured: isConfigured(),
+      missing: getConfig().missing,
+      running: bi.isRunning(),
+      stores: cnt.c,
+      last_sync: last || null,
+      last_ok: lastOk || null,
+    });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Đồng bộ thủ công (Admin)
+router.post('/sync', authenticate, authorize('Admin'), async (req, res) => {
+  try {
+    if (!isConfigured()) return res.status(400).json({ message: 'Chưa cấu hình Power BI trên server.', missing: getConfig().missing });
+    const result = await bi.sync();
+    res.json(result);
+  } catch (err) { res.status(err.status && err.status < 600 ? 502 : 500).json({ message: err.message, hint: err.hint }); }
+});
+
+// Tổng hợp theo chuỗi
+router.get('/channels', authenticate, async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const rows = (await db.all('SELECT * FROM bi_stores')).map(r => bi.decorateStore(r));
+    const map = new Map();
+    for (const s of rows) {
+      const k = s.chain || '(không rõ)';
+      if (!map.has(k)) map.set(k, { channel: k, stores: 0, revenue_12m: 0, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0 });
+      const c = map.get(k);
+      c.stores++; c.revenue_12m += s.revenue_12m || 0; c[s.status]++;
+    }
+    const data = [...map.values()].sort((a, b) => b.revenue_12m - a.revenue_12m);
+    res.json({ data });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Danh sách điểm bán + nhịp đặt đơn
+router.get('/stores', authenticate, async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const { channel, status, q } = req.query;
+    const conds = [], params = [];
+    if (channel) { conds.push('chain = ?'); params.push(channel); }
+    if (q) { conds.push('(store_name LIKE ? OR store_code LIKE ?)'); params.push(`%${q}%`, `%${q}%`); }
+    const rows = await db.all(`SELECT * FROM bi_stores ${conds.length ? 'WHERE ' + conds.join(' AND ') : ''}`, params);
+    const { map: delivery, asOf } = await bi.deliveryByStore(db);
+    const skuCounts = await biSales.skuCountsByStore(db);
+    let data = rows.map(r => ({ ...bi.decorateStore(r), delivery: delivery.get(r.store_code) || null, sku: skuCounts.get(r.store_code) || null }));
+    const summary = { total: data.length, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0 };
+    data.forEach(s => { summary[s.status]++; });
+    if (status) data = data.filter(s => s.status === status);
+    data.sort(bi.sortStores);
+    res.json({ data, summary, delivery_as_of: asOf, delivery_window_days: bi.DELIVERY_WINDOW_DAYS });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Điểm bán của chuỗi gắn với một khách CRM
+router.get('/customers/:id', authenticate, async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const c = await db.get('SELECT customer_id, customer_name, chain_system, bi_channel FROM customers WHERE customer_id = ?', [req.params.id]);
+    if (!c) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
+    const known = await bi.knownChannels();
+    const { channels, linked_by } = bi.resolveChannels(c, known);
+    let stores = [];
+    const { map: delivery, asOf } = await bi.deliveryByStore(db);
+    if (channels.length) {
+      const rows = await db.all(`SELECT * FROM bi_stores WHERE chain IN (${channels.map(() => '?').join(',')})`, channels);
+      const skuCounts = await biSales.skuCountsByStore(db);
+      stores = rows.map(r => ({ ...bi.decorateStore(r), delivery: delivery.get(r.store_code) || null, sku: skuCounts.get(r.store_code) || null })).sort(bi.sortStores);
+    }
+    const summary = { total: stores.length, revenue_12m: 0, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0 };
+    stores.forEach(s => { summary[s.status]++; summary.revenue_12m += s.revenue_12m || 0; });
+    const { summary: delivery_summary } = await bi.deliveryByChains(db, channels);
+    res.json({ chain_system: c.chain_system, bi_channel: c.bi_channel, channels, linked_by, known_channels: known, summary, stores,
+      delivery_summary, delivery_as_of: asOf, delivery_window_days: bi.DELIVERY_WINDOW_DAYS });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Danh sách vận đơn: lọc theo chuỗi (channels=A,B), điểm bán (store_code), chỉ giao trễ (only_late=1)
+router.get('/shipments', authenticate, async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const { store_code, only_late } = req.query;
+    const channels = String(req.query.channels || '').split(',').map(s => s.trim()).filter(Boolean);
+    const limit = Math.min(Number(req.query.limit) || 40, 200);
+    const conds = [], params = [];
+    if (store_code) { conds.push('s.store_code = ?'); params.push(store_code); }
+    else if (channels.length) { conds.push(`s.chain IN (${channels.map(() => '?').join(',')})`); params.push(...channels); }
+    else return res.status(400).json({ message: 'Cần chỉ định store_code hoặc channels' });
+    if (only_late === '1') conds.push("s.outcome IN ('late_carrier','late_internal')");
+    const rows = await db.all(`SELECT s.tracking_code, s.po_ref, s.chain, s.store_code, s.match_type, s.recipient, s.province, s.service,
+        s.ship_date, s.due_date, s.delivered_date, s.status_raw, s.outcome, s.lead_days, s.fee, b.store_name
+      FROM bi_shipments s LEFT JOIN bi_stores b ON b.store_code = s.store_code
+      WHERE ${conds.join(' AND ')} ORDER BY s.ship_date DESC, s.tracking_code DESC LIMIT ?`, [...params, limit]);
+    res.json({ data: rows, as_of: await bi.deliveryAsOf(db) });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// SKU của một điểm bán: SKU đang bán / chậm / giảm / mới + SKU chuỗi bán mà điểm này chưa mua
+router.get('/stores/:code/skus', authenticate, async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const r = await biSales.storeSkus(db, req.params.code);
+    if (!r) return res.status(404).json({ message: 'Không tìm thấy điểm bán' });
+    res.json(r);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// SKU theo chuỗi (channels=A,B): độ phủ, SKU chậm theo số điểm bán
+router.get('/skus', authenticate, async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const channels = String(req.query.channels || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (!channels.length) return res.status(400).json({ message: 'Cần chỉ định channels' });
+    res.json(await biSales.chainSkus(db, channels));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Sale BI ứng với user CRM: chọn tay (users.bi_rep) hoặc tự khớp theo tên
+async function repOfUser(db, user) {
+  const u = await db.get('SELECT full_name, bi_rep FROM users WHERE user_id = ?', [user.user_id]);
+  if (u?.bi_rep) return u.bi_rep;
+  const reps = (await db.all('SELECT DISTINCT owner_rep AS r FROM bi_stores WHERE owner_rep IS NOT NULL')).map(x => x.r);
+  const n = biSales.norm(u?.full_name);
+  return reps.find(r => biSales.norm(r) === n) || null;
+}
+
+// Doanh thu & chỉ tiêu theo sale. Sale/Telesale chỉ thấy phần của chính mình.
+router.get('/sales/kpi', authenticate, async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const result = await biSales.saleKpi(db, req.query.month);
+    const users = await db.all("SELECT user_id, full_name, role, bi_rep FROM users WHERE status = 'Active'");
+    const reps = (await db.all('SELECT DISTINCT owner_rep AS r FROM bi_stores WHERE owner_rep IS NOT NULL')).map(x => x.r);
+    const userOf = new Map();
+    for (const u of users) {
+      const rep = u.bi_rep || reps.find(r => biSales.norm(r) === biSales.norm(u.full_name));
+      if (rep && !userOf.has(rep)) userOf.set(rep, { user_id: u.user_id, full_name: u.full_name, linked_by: u.bi_rep ? 'manual' : 'auto' });
+    }
+    let data = result.data.map(d => ({ ...d, crm_user: d.rep ? userOf.get(d.rep) || null : null }));
+    if (isSale(req.user)) {
+      const mine = await repOfUser(db, req.user);
+      data = data.filter(d => mine && d.rep === mine);
+    }
+    const total = data.reduce((a, d) => ({ revenue_month: a.revenue_month + d.revenue_month, target: a.target + (d.target || 0) }), { revenue_month: 0, target: 0 });
+    res.json({ month: result.month, months: result.months, data, total,
+      reps: req.user.role === 'Admin' ? reps.sort() : undefined, users: req.user.role === 'Admin' ? users : undefined });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Điểm bán của một sale (rep rỗng = chưa gán sale)
+router.get('/sales/stores', authenticate, async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    let rep = req.query.rep || null;
+    if (isSale(req.user)) { rep = await repOfUser(db, req.user); if (!rep) return res.json({ month: req.query.month, data: [] }); }
+    res.json(await biSales.saleStores(db, rep, req.query.month));
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Admin chọn tay sale BI cho user CRM (rep rỗng = quay về tự khớp theo tên)
+router.put('/users/:id/rep', authenticate, authorize('Admin'), async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const rep = req.body.rep ? String(req.body.rep).trim() : null;
+    if (rep) {
+      const ok = await db.get('SELECT 1 AS x FROM bi_stores WHERE owner_rep = ? LIMIT 1', [rep]);
+      if (!ok) return res.status(400).json({ message: 'Sale BI không hợp lệ' });
+    }
+    await db.run('UPDATE users SET bi_rep = ? WHERE user_id = ?', [rep, req.params.id]);
+    res.json({ message: 'Đã lưu liên kết sale BI' });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Chọn tay kênh BI cho khách (để trống = tự khớp theo chain_system)
+router.put('/customers/:id/channel', authenticate, async (req, res) => {
+  try {
+    const db = await getDb();
+    const c = await db.get('SELECT customer_id, assigned_sale_id FROM customers WHERE customer_id = ?', [req.params.id]);
+    if (!c) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
+    if (isSale(req.user) && c.assigned_sale_id !== req.user.user_id) return res.status(403).json({ message: 'Bạn không có quyền sửa khách hàng này' });
+    const known = await bi.knownChannels();
+    const list = (Array.isArray(req.body.channels) ? req.body.channels : []).map(s => String(s).trim()).filter(Boolean);
+    const bad = list.filter(x => !known.includes(x));
+    if (bad.length) return res.status(400).json({ message: `Kênh BI không hợp lệ: ${bad.join(', ')}` });
+    await db.run('UPDATE customers SET bi_channel = ?, updated_at = CURRENT_TIMESTAMP WHERE customer_id = ?', [list.length ? list.join(',') : null, req.params.id]);
+    res.json({ message: 'Đã lưu liên kết kênh BI' });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Sinh follow-up nhắc đơn cho người phụ trách. ?dry=1 chỉ xem trước.
+router.post('/generate-followups', authenticate, authorize('Admin', 'Manager'), async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const dry = req.query.dry === '1' || req.body?.dry === true;
+    const known = await bi.knownChannels();
+    const customers = await db.all(`SELECT customer_id, customer_name, chain_system, bi_channel, assigned_sale_id, area_id
+      FROM customers WHERE (chain_system IS NOT NULL AND chain_system != '') OR (bi_channel IS NOT NULL AND bi_channel != '')`);
+    const today = new Date().toISOString().slice(0, 10);
+    const created = [], skipped = [];
+
+    for (const c of customers) {
+      if (req.user.role === 'Manager' && c.area_id !== req.user.area_id) continue;
+      const { channels } = bi.resolveChannels(c, known);
+      if (!channels.length) continue;
+      if (!c.assigned_sale_id) { skipped.push({ customer_id: c.customer_id, name: c.customer_name, reason: 'Chưa có sale phụ trách' }); continue; }
+
+      const rows = await db.all(`SELECT * FROM bi_stores WHERE chain IN (${channels.map(() => '?').join(',')})`, channels);
+      const due = rows.map(r => bi.decorateStore(r)).filter(s => ['Đến hạn', 'Trễ đơn'].includes(s.status)).sort(bi.sortStores);
+      if (!due.length) continue;
+
+      const open = await db.get("SELECT followup_id FROM follow_ups WHERE customer_id = ? AND status = 'Chưa xử lý' AND content LIKE ?", [c.customer_id, `${FU_PREFIX}%`]);
+      if (open) { skipped.push({ customer_id: c.customer_id, name: c.customer_name, reason: 'Đã có follow-up nhắc đơn chưa xử lý' }); continue; }
+
+      const top = due.slice(0, 5).map(s => `${s.store_name} (${s.status}${s.days_overdue ? ` ${s.days_overdue} ngày` : ''}, chu kỳ ~${Math.round(s.cycle_days)} ngày)`).join('; ');
+      // Kèm tình hình giao hàng của chuỗi (để telesale biết có cần xin lỗi/báo lịch trước khi nhắc đặt)
+      const { summary: dl } = await bi.deliveryByChains(db, channels);
+      const lateNote = dl && (dl.late_carrier + dl.late_internal) > 0
+        ? ` Giao hàng ${bi.DELIVERY_WINDOW_DAYS} ngày gần nhất: ${dl.late_carrier + dl.late_internal}/${dl.shipments - dl.pending} vận đơn trễ hạn.` : '';
+      const content = `${FU_PREFIX} ${due.length} điểm bán ${channels.join('/')} đến hạn/trễ đơn: ${top}${due.length > 5 ? `; … +${due.length - 5} điểm khác` : ''}.${lateNote}`;
+      created.push({ customer_id: c.customer_id, name: c.customer_name, stores: due.length });
+      if (!dry) {
+        await db.run("INSERT INTO follow_ups (customer_id,sale_id,follow_up_date,follow_up_type,content,status) VALUES (?,?,?,?,?,'Chưa xử lý')",
+          [c.customer_id, c.assigned_sale_id, today, 'Gọi điện', content]);
+      }
+    }
+    res.json({ dry, created: created.length, details: created, skipped });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+module.exports = router;

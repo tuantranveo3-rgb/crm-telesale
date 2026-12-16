@@ -122,6 +122,22 @@ export const reportsApi = {
   },
 };
 
+export const biApi = {
+  status: () => api.get('/bi/status'),
+  sync: () => api.post('/bi/sync', null, { timeout: 180000 }),
+  channels: () => api.get('/bi/channels'),
+  stores: (params) => api.get('/bi/stores', { params }),
+  customer: (id) => api.get(`/bi/customers/${id}`),
+  shipments: (params) => api.get('/bi/shipments', { params }),
+  storeSkus: (code) => api.get(`/bi/stores/${encodeURIComponent(code)}/skus`),
+  chainSkus: (channels) => api.get('/bi/skus', { params: { channels } }),
+  salesKpi: (month) => api.get('/bi/sales/kpi', { params: { month } }),
+  salesStores: (rep, month) => api.get('/bi/sales/stores', { params: { rep, month } }),
+  setUserRep: (id, rep) => api.put(`/bi/users/${id}/rep`, { rep }),
+  setCustomerChannels: (id, channels) => api.put(`/bi/customers/${id}/channel`, { channels }),
+  generateFollowups: (dry) => api.post('/bi/generate-followups', { dry }),
+};
+
 export const settingsApi = {
   getLookups: () => api.get('/settings/lookups/all'),
   getLookupsPublic: () => api.get('/settings/lookups'),
