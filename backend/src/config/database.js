@@ -30,6 +30,11 @@ function createLibsqlAdapter(client) {
         changes: result.rowsAffected || 0,
       };
     },
+    // Chạy nhiều lệnh ghi trong một giao dịch, một lần gọi mạng. statements: [[sql, args], ...]
+    async batch(statements) {
+      if (!statements.length) return;
+      await client.batch(statements.map(([sql, args]) => ({ sql, args: args || [] })), 'write');
+    },
     async exec(sql) {
       const statements = sql
         .split(';')
@@ -60,6 +65,14 @@ async function getDb() {
     const db = await open({ filename: DB_PATH, driver: sqlite3.Database });
     await db.run('PRAGMA foreign_keys = ON');
     await db.run('PRAGMA journal_mode = WAL');
+    db.batch = async (statements) => {
+      if (!statements.length) return;
+      await db.run('BEGIN');
+      try {
+        for (const [sql, args] of statements) await db.run(sql, args || []);
+        await db.run('COMMIT');
+      } catch (e) { await db.run('ROLLBACK').catch(() => {}); throw e; }
+    };
     dbInstance = db;
     console.log(`📁 Using local SQLite: ${DB_PATH}`);
   }
