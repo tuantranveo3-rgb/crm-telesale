@@ -222,3 +222,29 @@ module.exports = {
   ensureTables, RESULTS, OPEN, listContacts, addContact, updateContact, deleteContact, contactCounts,
   reconcile, generate, listTasks, logResult, dismiss, loopStats,
 };
+
+// ───────────────────────────── thông tin đơn hàng để sale nắm khi gọi ─────────────────────────────
+
+/** Tóm tắt điểm bán: nhịp đặt, đơn/vận đơn gần đây, SKU mua gần nhất, công nợ. */
+async function storeBrief(db, code) {
+  await ensureTables(db);
+  const raw = await db.get('SELECT * FROM bi_stores WHERE store_code = ?', [code]);
+  if (!raw) throw httpErr(404, 'Không tìm thấy điểm bán');
+  const store = biSync.decorateStore(raw);
+  const shipments = await db.all(`SELECT tracking_code, po_ref, ship_date, due_date, delivered_date, status_raw, outcome
+    FROM bi_shipments WHERE store_code = ? ORDER BY ship_date DESC, tracking_code DESC LIMIT 6`, [code]);
+  const skuRows = await db.all(`SELECT s.sku, s.last_date, s.qty_90d, s.qty_12m, s.n_dates, n.name FROM bi_store_sku s
+    LEFT JOIN bi_sku_names n ON n.sku = s.sku WHERE s.store_code = ? ORDER BY s.last_date DESC, s.rev_12m DESC LIMIT 8`, [code]);
+  const debt = (await biSales.debtByStore(db)).get(code) || null;
+  const months = (store.monthly || []).slice(-6);
+  const avg = months.length ? Math.round(months.reduce((s, m) => s + m.v, 0) / months.length) : 0;
+  return {
+    store: { store_code: store.store_code, store_name: store.store_name, chain: store.chain, status: store.status, last_order: store.last_order,
+      days_since: store.days_since, cycle_days: store.cycle_days, expected_next: store.expected_next, days_overdue: store.days_overdue,
+      orders_12m: store.orders_12m, revenue_12m: store.revenue_12m, avg_month_6m: avg, trend_pct: store.trend_pct, months },
+    shipments,
+    recent_skus: skuRows.map(r => ({ sku: r.sku, name: r.name || r.sku, last_date: String(r.last_date).slice(0, 10), qty_90d: r.qty_90d, qty_12m: r.qty_12m })),
+    debt: debt ? { total: debt.total, overdue: debt.overdue, max_age: debt.max_age, due_date: debt.due_date } : null,
+  };
+}
+module.exports.storeBrief = storeBrief;

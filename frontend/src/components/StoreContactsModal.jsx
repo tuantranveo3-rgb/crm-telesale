@@ -26,6 +26,15 @@ export default function StoreContactsModal({ store, onClose }) {
     try { await biApi.deleteContact(c.id); refresh(); } catch (x) { err(x); }
   };
 
+  const [q, setQ] = useState('');
+  const { data: sug } = useQuery({ queryKey: ['bi-cust-sug', store.store_code, q], queryFn: () => biApi.customerSuggestions(store.store_code, q || undefined) });
+  const useCustomer = async (c) => {
+    try { await biApi.addContact(store.store_code, { phone: c.phone, name: c.customer_name, note: 'Từ khách hàng CRM #' + c.customer_id }); refresh(); toast.success('Đã thêm SĐT'); }
+    catch (x) { err(x); }
+  };
+  const digits = (p) => String(p).replace(/\D/g, '');
+  const have = new Set((data?.data || []).map(c => digits(c.phone)));
+  const cands = (sug?.data || []).filter(c => !have.has(digits(c.phone)));
   const list = data?.data || [];
   return (
     <Modal open onClose={onClose} title={`SĐT điểm bán — ${store.store_name}`} size="md">
@@ -46,7 +55,21 @@ export default function StoreContactsModal({ store, onClose }) {
           ))}
         </ul>
       )}
-      <form onSubmit={add} className="grid grid-cols-6 gap-2">
+      <div className="mt-5 border-t border-gray-100 pt-3">
+        <div className="text-sm font-medium mb-1">Lấy từ danh mục khách hàng CRM</div>
+        <input className="input mb-2" placeholder="Tìm theo tên / SĐT / địa chỉ khách hàng..." value={q} onChange={e => setQ(e.target.value)} />
+        {cands.length === 0 ? <p className="text-xs text-gray-400">{q ? 'Không thấy khách nào.' : 'Chưa có gợi ý tự động — gõ tên hoặc SĐT để tìm.'}</p> : (
+          <ul className="divide-y divide-gray-100 max-h-48 overflow-y-auto">
+            {cands.map(c => (
+              <li key={c.customer_id} className="py-1.5 flex items-center gap-2 text-sm">
+                <div className="flex-1 min-w-0"><div className="truncate">{c.customer_name} <span className="text-primary-600">{c.phone}</span></div>{c.address && <div className="text-xs text-gray-400 truncate">{c.address}</div>}</div>
+                <button className="btn-secondary btn-sm" onClick={() => useCustomer(c)}>Dùng số này</button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <form onSubmit={add} className="mt-4 grid grid-cols-6 gap-2">
         <input className="input col-span-3" placeholder="Số điện thoại *" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} required />
         <input className="input col-span-3" placeholder="Tên người liên hệ" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
         <input className="input col-span-4" placeholder="Chức vụ (VD: thu mua, cửa hàng trưởng)" value={form.role} onChange={e => setForm({ ...form, role: e.target.value })} />
