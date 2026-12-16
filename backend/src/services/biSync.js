@@ -4,6 +4,7 @@
 const { getDb } = require('../config/database');
 const { executeDax } = require('./powerbi');
 const biSales = require('./biSales');
+const { bulk } = require('./dbBulk');
 
 const WINDOW_MONTHS = 18;   // lấy 18 tháng để so sánh xu hướng 3 tháng gần nhất vs 3 tháng trước đó
 const MIN_ORDERS_FOR_CYCLE = 4;   // cần >= 4 ngày có đơn (3 khoảng cách) mới tính chu kỳ
@@ -158,6 +159,8 @@ async function sync() {
   running = true;
   const db = await getDb();
   await ensureTables();
+  // Không có lần chạy nào khác trong tiến trình này → các dòng 'running' còn sót là của lần bị ngắt (khởi động lại / timeout)
+  await db.run("UPDATE bi_sync_log SET status='error', finished_at=?, message='Bị ngắt giữa chừng (server khởi động lại hoặc quá thời gian)' WHERE status='running'", [new Date().toISOString()]);
   const startedAt = new Date().toISOString();
   const log = await db.run('INSERT INTO bi_sync_log (started_at, status) VALUES (?,?)', [startedAt, 'running']);
   try {
@@ -188,19 +191,20 @@ SUMMARIZE(
 
     const stamp = new Date().toISOString();
     let n = 0;
+    const storeRows = [];
     const activeSince = fmtDay(addMonths(now, -12));
     for (const e of stores.values()) {
       const s = computeStoreStats(e, now);
       // Điểm đã dừng từ hơn 12 tháng trước không còn là việc cần nhắc → không lưu (dữ liệu 18 tháng chỉ để tính xu hướng/chu kỳ)
       if (s.last_order < activeSince) continue;
-      await db.run(`INSERT INTO bi_stores (store_code,store_name,chain,first_order,last_order,orders_12m,revenue_12m,cycle_days,rev_3m,rev_prev_3m,monthly_json,synced_at)
+      storeRows.push([e.code, e.name, e.chain, s.first_order, s.last_order, s.orders_12m, s.revenue_12m, s.cycle_days, s.rev_3m, s.rev_prev_3m, s.monthly_json, stamp]);
+      n++;
+    }
+    await bulk(db, `INSERT INTO bi_stores (store_code,store_name,chain,first_order,last_order,orders_12m,revenue_12m,cycle_days,rev_3m,rev_prev_3m,monthly_json,synced_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(store_code) DO UPDATE SET store_name=excluded.store_name, chain=excluded.chain, first_order=excluded.first_order,
           last_order=excluded.last_order, orders_12m=excluded.orders_12m, revenue_12m=excluded.revenue_12m, cycle_days=excluded.cycle_days,
-          rev_3m=excluded.rev_3m, rev_prev_3m=excluded.rev_prev_3m, monthly_json=excluded.monthly_json, synced_at=excluded.synced_at`,
-        [e.code, e.name, e.chain, s.first_order, s.last_order, s.orders_12m, s.revenue_12m, s.cycle_days, s.rev_3m, s.rev_prev_3m, s.monthly_json, stamp]);
-      n++;
-    }
+          rev_3m=excluded.rev_3m, rev_prev_3m=excluded.rev_prev_3m, monthly_json=excluded.monthly_json, synced_at=excluded.synced_at`, storeRows);
     // điểm bán không còn trong cửa sổ dữ liệu → xóa
     await db.run('DELETE FROM bi_stores WHERE synced_at IS NULL OR synced_at < ?', [stamp]);
 
@@ -297,6 +301,7 @@ SUMMARIZE(FILTER(sale, sale[PONum] IN VALUES(van_chuyen[Số Tham Chiếu])), sa
 
   const stamp = new Date().toISOString();
   let total = 0, byPo = 0, byName = 0, byFuzzy = 0;
+  const shipRows = [];
   for (const r of rows) {
     const code = r['[code]'];
     if (!code) continue;
@@ -320,16 +325,16 @@ SUMMARIZE(FILTER(sale, sale[PONum] IN VALUES(van_chuyen[Số Tham Chiếu])), sa
 
     const sent = parseDay(r['[sent]']), due = parseDay(r['[due]']), done = parseDay(r['[done]']);
     const lead = sent && done ? Math.round((toDay(done) - toDay(sent)) / DAY) : null;
-    await db.run(`INSERT INTO bi_shipments (tracking_code,do_code,po_ref,chain,store_code,match_type,recipient,province,service,ship_date,due_date,delivered_date,status_raw,outcome,lead_days,fee,synced_at)
+    shipRows.push([String(code), r['[do]'] != null ? String(r['[do]']) : null, po, chain, storeCode, matchType, r['[to]'] || null, r['[prov]'] || null, r['[svc]'] || null,
+       sent, due, done, r['[tt]'] || null, outcomeOf(r['[tt]'], done), lead, Number(r['[fee]']) || 0, stamp]);
+    total++;
+  }
+  await bulk(db, `INSERT INTO bi_shipments (tracking_code,do_code,po_ref,chain,store_code,match_type,recipient,province,service,ship_date,due_date,delivered_date,status_raw,outcome,lead_days,fee,synced_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(tracking_code) DO UPDATE SET do_code=excluded.do_code, po_ref=excluded.po_ref, chain=excluded.chain, store_code=excluded.store_code,
         match_type=excluded.match_type, recipient=excluded.recipient, province=excluded.province, service=excluded.service, ship_date=excluded.ship_date,
         due_date=excluded.due_date, delivered_date=excluded.delivered_date, status_raw=excluded.status_raw, outcome=excluded.outcome,
-        lead_days=excluded.lead_days, fee=excluded.fee, synced_at=excluded.synced_at`,
-      [String(code), r['[do]'] != null ? String(r['[do]']) : null, po, chain, storeCode, matchType, r['[to]'] || null, r['[prov]'] || null, r['[svc]'] || null,
-       sent, due, done, r['[tt]'] || null, outcomeOf(r['[tt]'], done), lead, Number(r['[fee]']) || 0, stamp]);
-    total++;
-  }
+        lead_days=excluded.lead_days, fee=excluded.fee, synced_at=excluded.synced_at`, shipRows);
   await db.run('DELETE FROM bi_shipments WHERE synced_at IS NULL OR synced_at < ?', [stamp]);
   return { total, matched: byPo + byName + byFuzzy, byPo, byName, byFuzzy };
 }

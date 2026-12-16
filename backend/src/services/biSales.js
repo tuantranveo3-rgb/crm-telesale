@@ -5,6 +5,7 @@
 // (ưu tiên 6 tháng gần nhất, chỉ tính dòng có tên sale). Toàn bộ doanh thu của điểm bán đó được ghi cho sale này.
 
 const { executeDax } = require('./powerbi');
+const { bulk } = require('./dbBulk');
 
 const DAY = 86_400_000;
 const SKU_ACTIVE_DAYS = 90;      // SKU có mua trong 90 ngày gần nhất = đang bán
@@ -111,44 +112,44 @@ async function syncSalesAndSku(db) {
   // ── ghi DB (xóa rồi ghi lại toàn bộ cho nhất quán)
   const stamp = new Date().toISOString();
   const activeStores = new Set((await db.all('SELECT store_code FROM bi_stores')).map(r => r.store_code));
-  await db.run('DELETE FROM bi_store_month');
-  let nMonth = 0;
+  const monthArgs = [];
   for (const [key, v] of monthly) {
     const [code, k, rep] = key.split('|');
-    if (!activeStores.has(code)) continue;
-    await db.run('INSERT INTO bi_store_month (store_code, ym, rep, revenue) VALUES (?,?,?,?)', [code, k, rep, Math.round(v)]);
-    nMonth++;
+    if (activeStores.has(code)) monthArgs.push([code, k, rep, Math.round(v)]);
   }
+  const nMonth = monthArgs.length;
+  await db.run('DELETE FROM bi_store_month');
+  await bulk(db, 'INSERT INTO bi_store_month (store_code, ym, rep, revenue) VALUES (?,?,?,?)', monthArgs);
   let owners = 0;
+  const ownerArgs = [];
   for (const code of activeStores) {
     const owner = topRep(repRev6.get(code)) || topRep(repRev12.get(code)) || null;
-    await db.run('UPDATE bi_stores SET owner_rep = ? WHERE store_code = ?', [owner, code]);
+    ownerArgs.push([owner, code]);
     if (owner) owners++;
   }
+  await bulk(db, 'UPDATE bi_stores SET owner_rep = ? WHERE store_code = ?', ownerArgs);
   await db.run('DELETE FROM bi_sale_targets');
-  for (const [key, v] of targets) { const [rep, k] = key.split('|'); await db.run('INSERT INTO bi_sale_targets (rep, ym, target) VALUES (?,?,?)', [rep, k, Math.round(v)]); }
+  await bulk(db, 'INSERT INTO bi_sale_targets (rep, ym, target) VALUES (?,?,?)', [...targets].map(([key, v]) => { const [rep, k] = key.split('|'); return [rep, k, Math.round(v)]; }));
 
   // ── SKU
   const q90 = new Map(), p90 = new Map();
   for (const r of sku90) q90.set(`${r['sale[Mã đối tượng]']}|${r['sale[SKU]']}`, [num(r['[qty]']), num(r['[rev]'])]);
   for (const r of skuP90) p90.set(`${r['sale[Mã đối tượng]']}|${r['sale[SKU]']}`, num(r['[qty]']));
-  await db.run('DELETE FROM bi_store_sku');
-  let nSku = 0;
+  const skuArgs = [];
   for (const r of skuAll) {
     const code = r['sale[Mã đối tượng]'], sku = r['sale[SKU]'];
     if (!code || !sku || !activeStores.has(code)) continue;
     const key = `${code}|${sku}`;
     const [q9, r9] = q90.get(key) || [0, 0];
-    await db.run(`INSERT INTO bi_store_sku (store_code, sku, qty_12m, rev_12m, n_dates, first_date, last_date, qty_90d, rev_90d, qty_p90d)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`,
-      [code, sku, num(r['[qty]']), Math.round(num(r['[rev]'])), num(r['[nd]']), String(r['[d1]']).slice(0, 10), String(r['[d2]']).slice(0, 10), q9, Math.round(r9), p90.get(key) || 0]);
-    nSku++;
+    skuArgs.push([code, sku, num(r['[qty]']), Math.round(num(r['[rev]'])), num(r['[nd]']), String(r['[d1]']).slice(0, 10), String(r['[d2]']).slice(0, 10), q9, Math.round(r9), p90.get(key) || 0]);
   }
+  const nSku = skuArgs.length;
+  await db.run('DELETE FROM bi_store_sku');
+  await bulk(db, `INSERT INTO bi_store_sku (store_code, sku, qty_12m, rev_12m, n_dates, first_date, last_date, qty_90d, rev_90d, qty_p90d)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`, skuArgs);
   await db.run('DELETE FROM bi_sku_names');
-  for (const r of names) {
-    if (!r['sale[SKU]']) continue;
-    await db.run('INSERT OR REPLACE INTO bi_sku_names (sku, name, grp) VALUES (?,?,?)', [r['sale[SKU]'], r['[ten]'] || r['sale[SKU]'], r['[nhom]'] || null]);
-  }
+  await bulk(db, 'INSERT OR REPLACE INTO bi_sku_names (sku, name, grp) VALUES (?,?,?)',
+    names.filter(r => r['sale[SKU]']).map(r => [r['sale[SKU]'], r['[ten]'] || r['sale[SKU]'], r['[nhom]'] || null]));
   void stamp;
   return { month_rows: nMonth, owners, stores: activeStores.size, sku_rows: nSku, reps: repNames.size, targets: targets.size };
 }
