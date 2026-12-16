@@ -4,10 +4,13 @@ const { authenticate, authorize } = require('../middleware/auth');
 const { isConfigured, getConfig } = require('../services/powerbi');
 const bi = require('../services/biSync');
 const biSales = require('../services/biSales');
+const biLoop = require('../services/biLoop');
 
 const router = express.Router();
 const FU_PREFIX = '[BI nhắc đơn]';
 const isSale = (u) => u.role === 'Sale' || u.role === 'Telesale';
+const canManage = (u) => u.role === 'Admin' || u.role === 'Manager';
+const fail = (res, err) => res.status(err.status && err.status < 500 ? err.status : 500).json({ message: err.message });
 
 // Trạng thái cấu hình + lần đồng bộ gần nhất
 router.get('/status', authenticate, async (req, res) => {
@@ -63,19 +66,26 @@ router.get('/stores', authenticate, async (req, res) => {
   try {
     await bi.ensureTables();
     const db = await getDb();
-    const { channel, status, q } = req.query;
+    const { channel, status, q, rep } = req.query;
     const conds = [], params = [];
     if (channel) { conds.push('chain = ?'); params.push(channel); }
     if (q) { conds.push('(store_name LIKE ? OR store_code LIKE ?)'); params.push(`%${q}%`, `%${q}%`); }
+    if (rep === '__none') conds.push('owner_rep IS NULL'); else if (rep) { conds.push('owner_rep = ?'); params.push(rep); }
     const rows = await db.all(`SELECT * FROM bi_stores ${conds.length ? 'WHERE ' + conds.join(' AND ') : ''}`, params);
     const { map: delivery, asOf } = await bi.deliveryByStore(db);
     const skuCounts = await biSales.skuCountsByStore(db);
-    let data = rows.map(r => ({ ...bi.decorateStore(r), delivery: delivery.get(r.store_code) || null, sku: skuCounts.get(r.store_code) || null }));
+    const reps = await biSales.repsMap(db);
+    const debts = await biSales.debtByStore(db);
+    await biLoop.ensureTables(db);
+    const contacts = await biLoop.contactCounts(db);
+    let data = rows.map(r => ({ ...bi.decorateStore(r), delivery: delivery.get(r.store_code) || null, sku: skuCounts.get(r.store_code) || null,
+      rep_name: r.owner_rep ? reps.get(r.owner_rep) || r.owner_rep : null, contacts: contacts.get(r.store_code) || 0,
+      debt: debts.get(r.store_code) ? { total: debts.get(r.store_code).total, overdue: debts.get(r.store_code).overdue } : null }));
     const summary = { total: data.length, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0 };
     data.forEach(s => { summary[s.status]++; });
     if (status) data = data.filter(s => s.status === status);
     data.sort(bi.sortStores);
-    res.json({ data, summary, delivery_as_of: asOf, delivery_window_days: bi.DELIVERY_WINDOW_DAYS });
+    res.json({ data, summary, reps: [...reps].map(([code, name]) => ({ code, name })), delivery_as_of: asOf, delivery_window_days: bi.DELIVERY_WINDOW_DAYS });
   } catch (err) { res.status(500).json({ message: err.message }); }
 });
 
@@ -146,26 +156,19 @@ router.get('/skus', authenticate, async (req, res) => {
   } catch (err) { res.status(500).json({ message: err.message }); }
 });
 
-// Sale BI ứng với user CRM: chọn tay (users.bi_rep) hoặc tự khớp theo tên
-async function repOfUser(db, user) {
-  const u = await db.get('SELECT full_name, bi_rep FROM users WHERE user_id = ?', [user.user_id]);
-  if (u?.bi_rep) return u.bi_rep;
-  const reps = (await db.all('SELECT DISTINCT owner_rep AS r FROM bi_stores WHERE owner_rep IS NOT NULL')).map(x => x.r);
-  const n = biSales.norm(u?.full_name);
-  return reps.find(r => biSales.norm(r) === n) || null;
-}
+const repOfUser = (db, user) => biSales.repOfUser(db, user);
 
-// Doanh thu & chỉ tiêu theo sale. Sale/Telesale chỉ thấy phần của chính mình.
+// Doanh thu & chỉ tiêu theo sale (sale = người phụ trách điểm bán). Sale/Telesale chỉ thấy phần của chính mình.
 router.get('/sales/kpi', authenticate, async (req, res) => {
   try {
     await bi.ensureTables();
     const db = await getDb();
     const result = await biSales.saleKpi(db, req.query.month);
     const users = await db.all("SELECT user_id, full_name, role, bi_rep FROM users WHERE status = 'Active'");
-    const reps = (await db.all('SELECT DISTINCT owner_rep AS r FROM bi_stores WHERE owner_rep IS NOT NULL')).map(x => x.r);
+    const reps = await biSales.repsMap(db);
     const userOf = new Map();
     for (const u of users) {
-      const rep = u.bi_rep || reps.find(r => biSales.norm(r) === biSales.norm(u.full_name));
+      const rep = (u.bi_rep && reps.has(u.bi_rep)) ? u.bi_rep : biSales.matchRepByName(reps, u.full_name);
       if (rep && !userOf.has(rep)) userOf.set(rep, { user_id: u.user_id, full_name: u.full_name, linked_by: u.bi_rep ? 'manual' : 'auto' });
     }
     let data = result.data.map(d => ({ ...d, crm_user: d.rep ? userOf.get(d.rep) || null : null }));
@@ -175,7 +178,7 @@ router.get('/sales/kpi', authenticate, async (req, res) => {
     }
     const total = data.reduce((a, d) => ({ revenue_month: a.revenue_month + d.revenue_month, target: a.target + (d.target || 0) }), { revenue_month: 0, target: 0 });
     res.json({ month: result.month, months: result.months, data, total,
-      reps: req.user.role === 'Admin' ? reps.sort() : undefined, users: req.user.role === 'Admin' ? users : undefined });
+      reps: req.user.role === 'Admin' ? [...reps].map(([code, name]) => ({ code, name })) : undefined, users: req.user.role === 'Admin' ? users : undefined });
   } catch (err) { res.status(500).json({ message: err.message }); }
 });
 
@@ -196,13 +199,118 @@ router.put('/users/:id/rep', authenticate, authorize('Admin'), async (req, res) 
     await bi.ensureTables();
     const db = await getDb();
     const rep = req.body.rep ? String(req.body.rep).trim() : null;
-    if (rep) {
-      const ok = await db.get('SELECT 1 AS x FROM bi_stores WHERE owner_rep = ? LIMIT 1', [rep]);
-      if (!ok) return res.status(400).json({ message: 'Sale BI không hợp lệ' });
-    }
+    if (rep && !(await biSales.repsMap(db)).has(rep)) return res.status(400).json({ message: 'Sale BI không hợp lệ' });
     await db.run('UPDATE users SET bi_rep = ? WHERE user_id = ?', [rep, req.params.id]);
     res.json({ message: 'Đã lưu liên kết sale BI' });
   } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Gán / đổi sale phụ trách điểm bán (Admin, Manager). rep rỗng = bỏ gán tay, quay về dữ liệu BI.
+router.put('/stores/:code/owner', authenticate, authorize('Admin', 'Manager'), async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const r = await biSales.setStoreOwner(db, req.params.code, req.body.rep ? String(req.body.rep).trim() : null, req.user.user_id);
+    res.json({ message: 'Đã lưu sale phụ trách', ...r });
+  } catch (err) { fail(res, err); }
+});
+
+// Gán hàng loạt: { codes: [...], rep }
+router.put('/stores-owner/bulk', authenticate, authorize('Admin', 'Manager'), async (req, res) => {
+  try {
+    await bi.ensureTables();
+    const db = await getDb();
+    const codes = Array.isArray(req.body.codes) ? req.body.codes.slice(0, 500) : [];
+    if (!codes.length) return res.status(400).json({ message: 'Chưa chọn điểm bán' });
+    for (const code of codes) await biSales.setStoreOwner(db, String(code), req.body.rep ? String(req.body.rep).trim() : null, req.user.user_id);
+    res.json({ message: `Đã gán ${codes.length} điểm bán` });
+  } catch (err) { fail(res, err); }
+});
+
+// ── SĐT / người liên hệ của điểm bán
+const canEditStore = async (db, user, code) => {
+  if (canManage(user)) return true;
+  const mine = await repOfUser(db, user);
+  const s = await db.get('SELECT owner_rep FROM bi_stores WHERE store_code = ?', [code]);
+  return !!(s && (user.role === 'Telesale' || (mine && s.owner_rep === mine)));
+};
+const prep = async () => { await bi.ensureTables(); const db = await getDb(); await biLoop.ensureTables(db); return db; };
+router.get('/stores/:code/contacts', authenticate, async (req, res) => {
+  try { const db = await prep(); res.json({ data: await biLoop.listContacts(db, req.params.code) }); }
+  catch (err) { fail(res, err); }
+});
+router.post('/stores/:code/contacts', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    if (!(await canEditStore(db, req.user, req.params.code))) return res.status(403).json({ message: 'Bạn không phụ trách điểm bán này' });
+    res.status(201).json(await biLoop.addContact(db, req.params.code, req.body || {}, req.user.user_id));
+  } catch (err) { fail(res, err); }
+});
+router.put('/contacts/:id', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    const cur = await db.get('SELECT store_code FROM bi_store_contacts WHERE id = ?', [req.params.id]);
+    if (cur && !(await canEditStore(db, req.user, cur.store_code))) return res.status(403).json({ message: 'Bạn không phụ trách điểm bán này' });
+    await biLoop.updateContact(db, req.params.id, req.body || {}); res.json({ message: 'Đã lưu' });
+  } catch (err) { fail(res, err); }
+});
+router.delete('/contacts/:id', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    const cur = await db.get('SELECT store_code FROM bi_store_contacts WHERE id = ?', [req.params.id]);
+    if (cur && !(await canEditStore(db, req.user, cur.store_code))) return res.status(403).json({ message: 'Bạn không phụ trách điểm bán này' });
+    await biLoop.deleteContact(db, req.params.id); res.json({ message: 'Đã xóa' });
+  } catch (err) { fail(res, err); }
+});
+
+// ── Việc nhắc đơn
+// Sale: chỉ việc của điểm bán mình phụ trách. Telesale: của mình nếu đã liên kết sale BI, chưa liên kết thì xem tất cả. Admin/Manager: tất cả, lọc theo rep.
+async function scopeRep(db, req) {
+  if (canManage(req.user)) return { rep: req.query.rep && req.query.rep !== '__none' ? String(req.query.rep) : null, onlyUnassigned: req.query.rep === '__none' };
+  const mine = await repOfUser(db, req.user);
+  if (mine) return { rep: mine };
+  if (req.user.role === 'Telesale') return { rep: null };
+  return { rep: '__nobody__' };
+}
+router.get('/tasks', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    const scope = await scopeRep(db, req);
+    const data = await biLoop.listTasks(db, { ...scope, status: req.query.status || 'open', q: req.query.q || null });
+    res.json({ data, results: biLoop.RESULTS, mine: scope.rep && scope.rep !== '__nobody__' ? scope.rep : null });
+  } catch (err) { fail(res, err); }
+});
+router.post('/tasks/generate', authenticate, authorize('Admin', 'Manager'), async (req, res) => {
+  try {
+    const db = await prep();
+    res.json(await biLoop.generate(db, { dry: req.query.dry === '1' || req.body?.dry === true }));
+  } catch (err) { fail(res, err); }
+});
+async function taskGuard(db, req, id) {
+  const t = await db.get('SELECT r.id, s.owner_rep FROM bi_reminders r JOIN bi_stores s ON s.store_code = r.store_code WHERE r.id = ?', [id]);
+  if (!t) throw Object.assign(new Error('Không tìm thấy việc nhắc'), { status: 404 });
+  if (canManage(req.user)) return;
+  const mine = await repOfUser(db, req.user);
+  if (req.user.role === 'Telesale' && !mine) return;
+  if (!mine || t.owner_rep !== mine) throw Object.assign(new Error('Việc này không thuộc điểm bán bạn phụ trách'), { status: 403 });
+}
+router.post('/tasks/:id/log', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    await taskGuard(db, req, req.params.id);
+    res.json(await biLoop.logResult(db, req.params.id, req.user.user_id, req.body || {}));
+  } catch (err) { fail(res, err); }
+});
+router.post('/tasks/:id/dismiss', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    await taskGuard(db, req, req.params.id);
+    await biLoop.dismiss(db, req.params.id, req.user.user_id, req.body?.note); res.json({ message: 'Đã bỏ qua' });
+  } catch (err) { fail(res, err); }
+});
+router.get('/loop/stats', authenticate, authorize('Admin', 'Manager'), async (req, res) => {
+  try { const db = await prep(); res.json(await biLoop.loopStats(db, { days: Math.min(Number(req.query.days) || 60, 365) })); }
+  catch (err) { fail(res, err); }
 });
 
 // Chọn tay kênh BI cho khách (để trống = tự khớp theo chain_system)

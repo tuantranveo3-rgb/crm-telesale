@@ -1,0 +1,201 @@
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
+import { biApi } from '../api';
+import { useAuth } from '../context/AuthContext';
+import StoreContactsModal from '../components/StoreContactsModal';
+import { formatDate, formatShortMoney } from '../utils/constants';
+
+const TABS = [
+  { key: 'open', label: 'Cần gọi' },
+  { key: 'Đã ra đơn', label: 'Đã ra đơn' },
+  { key: 'Đã đóng', label: 'Đã đóng' },
+  { key: '', label: 'Tất cả' },
+];
+const STATUS_BADGE = { 'Mới': 'badge-red', 'Đã liên hệ': 'badge-yellow', 'Đã ra đơn': 'badge-green', 'Đã đóng': 'badge-gray', 'Bỏ qua': 'badge-gray' };
+const today = () => new Date().toISOString().slice(0, 10);
+
+function LogForm({ task, results, onDone }) {
+  const [result, setResult] = useState('hen_dat');
+  const [note, setNote] = useState('');
+  const [callback, setCallback] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await biApi.logTask(task.id, { result, note, callback_date: result === 'goi_lai' ? callback : null });
+      toast.success('Đã ghi kết quả'); onDone();
+    } catch (x) { toast.error(x.response?.data?.message || 'Không lưu được'); } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={submit} className="mt-3 grid grid-cols-1 md:grid-cols-4 gap-2 bg-gray-50 rounded p-3">
+      <select className="input" value={result} onChange={e => setResult(e.target.value)}>
+        {Object.entries(results).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+      {result === 'goi_lai' ? <input type="date" className="input" min={today()} value={callback} onChange={e => setCallback(e.target.value)} required /> : <div />}
+      <input className="input" placeholder="Ghi chú (tuỳ chọn)" value={note} onChange={e => setNote(e.target.value)} />
+      <button className="btn-primary btn-sm" disabled={busy}>{busy ? 'Đang lưu...' : 'Lưu kết quả'}</button>
+      <p className="md:col-span-4 text-xs text-gray-500">Khi BI ghi nhận đơn mới của điểm bán sau ngày nhắc, việc này tự chuyển sang "Đã ra đơn".</p>
+    </form>
+  );
+}
+
+function TaskCard({ t, results, onChanged, onContacts }) {
+  const [logging, setLogging] = useState(false);
+  const isOpen = t.status === 'Mới' || t.status === 'Đã liên hệ';
+  const dismiss = async () => {
+    if (!window.confirm('Bỏ qua việc nhắc này?')) return;
+    try { await biApi.dismissTask(t.id); onChanged(); } catch (x) { toast.error(x.response?.data?.message || 'Không lưu được'); }
+  };
+  return (
+    <div className="card p-4">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-semibold">{t.store_name}</span>
+            <span className="badge-teal">{t.chain}</span>
+            <span className={STATUS_BADGE[t.status] || 'badge-gray'}>{t.status}</span>
+            {t.overdue_callback && <span className="badge-red">Đến hẹn gọi lại</span>}
+          </div>
+          <div className="text-xs text-gray-500 mt-1">
+            <span className="font-mono">{t.store_code}</span> · Sale: <strong>{t.rep_name || '(Chưa gán)'}</strong> · Nhắc từ {formatDate(t.created_date)}
+          </div>
+        </div>
+        <div className="text-right text-xs text-gray-500">DT 12T <strong className="text-sm text-gray-800">{formatShortMoney(t.revenue_12m)}</strong></div>
+      </div>
+
+      <p className="text-sm mt-2">{t.reason}</p>
+      {t.debt && t.debt.overdue > 0 && <p className="text-xs text-red-600 mt-1">⚠ Nợ quá hạn {formatShortMoney(t.debt.overdue)} (tổng nợ {formatShortMoney(t.debt.total)}) — lưu ý khi nhắc đặt đơn.</p>}
+      {t.hints && (t.hints.slow.length > 0 || t.hints.missing.length > 0) && (
+        <div className="text-xs text-gray-600 mt-2 space-y-0.5">
+          {t.hints.slow.length > 0 && <div>🐢 SKU chậm: {t.hints.slow.map(s => `${s.sku} (${s.days_since} ngày)`).join(', ')}</div>}
+          {t.hints.missing.length > 0 && <div>➕ Gợi ý SKU còn thiếu: {t.hints.missing.map(s => s.sku).join(', ')}</div>}
+        </div>
+      )}
+
+      <div className="mt-3 flex items-center gap-2 flex-wrap">
+        {t.contacts.length ? t.contacts.map(c => (
+          <a key={c.id} href={`tel:${c.phone}`} className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1 text-sm text-primary-700 hover:bg-primary-100">
+            📞 {c.phone}{c.name ? ` · ${c.name}` : ''}{c.is_primary ? ' ★' : ''}
+          </a>
+        )) : <span className="text-xs text-red-500">Chưa có SĐT của điểm bán này</span>}
+        <button className="text-xs text-primary-600" onClick={() => onContacts(t)}>{t.contacts.length ? 'Sửa SĐT' : '＋ Thêm SĐT'}</button>
+      </div>
+
+      {t.result && (
+        <p className="text-xs text-gray-500 mt-2">
+          Kết quả gần nhất: <strong>{results[t.result] || t.result}</strong>{t.note ? ` — ${t.note}` : ''}{t.callback_date ? ` · hẹn gọi lại ${formatDate(t.callback_date)}` : ''}
+        </p>
+      )}
+      {t.status === 'Đã ra đơn' && <p className="text-xs text-green-700 mt-2">✅ BI ghi nhận đơn ngày {formatDate(t.order_date)}.</p>}
+
+      {isOpen && (
+        <div className="mt-3 flex gap-2">
+          <button className="btn-primary btn-sm" onClick={() => setLogging(!logging)}>{logging ? 'Đóng' : '📝 Ghi kết quả cuộc gọi'}</button>
+          <button className="btn-secondary btn-sm" onClick={dismiss}>Bỏ qua</button>
+        </div>
+      )}
+      {logging && <LogForm task={t} results={results} onDone={() => { setLogging(false); onChanged(); }} />}
+    </div>
+  );
+}
+
+function LoopStats() {
+  const { data } = useQuery({ queryKey: ['bi-loop-stats'], queryFn: () => biApi.loopStats(60) });
+  if (!data || !data.total.total) return null;
+  const T = data.total;
+  return (
+    <div className="card p-4">
+      <div className="font-semibold text-sm mb-2">Hiệu quả vòng nhắc đơn — {data.days} ngày gần nhất</div>
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-3">
+        <div><div className="text-xs text-gray-500">Việc nhắc</div><div className="text-xl font-semibold">{T.total}</div></div>
+        <div><div className="text-xs text-gray-500">Đã gọi</div><div className="text-xl font-semibold">{T.contacted}</div></div>
+        <div><div className="text-xs text-gray-500">Ra đơn</div><div className="text-xl font-semibold text-green-700">{T.ordered}</div></div>
+        <div><div className="text-xs text-gray-500">Tỷ lệ ra đơn</div><div className="text-xl font-semibold">{T.order_rate}%</div></div>
+        <div><div className="text-xs text-gray-500">Ngày TB tới đơn</div><div className="text-xl font-semibold">{T.avg_days_to_order ?? '—'}</div></div>
+      </div>
+      <div className="table-container">
+        <table className="table">
+          <thead><tr><th>Sale</th><th className="text-right">Việc nhắc</th><th className="text-right">Còn mở</th><th className="text-right">Đã gọi</th><th className="text-right">Ra đơn</th><th className="text-right">Tỷ lệ</th></tr></thead>
+          <tbody>
+            {data.by_rep.map(r => (
+              <tr key={r.rep || 'none'}><td>{r.rep_name}</td><td className="text-right">{r.total}</td><td className="text-right">{r.open}</td><td className="text-right">{r.contacted}</td><td className="text-right">{r.ordered}</td><td className="text-right">{r.order_rate}%</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export default function Reminders() {
+  const { canManage } = useAuth();
+  const qc = useQueryClient();
+  const [tab, setTab] = useState('open');
+  const [rep, setRep] = useState('');
+  const [q, setQ] = useState('');
+  const [contactTask, setContactTask] = useState(null);
+  const [generating, setGenerating] = useState(false);
+
+  const { data, isLoading } = useQuery({ queryKey: ['bi-tasks', tab, rep, q], queryFn: () => biApi.tasks({ status: tab, rep: rep || undefined, q: q || undefined }) });
+  const { data: storeData } = useQuery({ queryKey: ['bi-reps'], queryFn: () => biApi.stores({ q: '__none__' }), enabled: canManage, staleTime: 600000 });
+  const tasks = data?.data || [];
+  const results = data?.results || {};
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['bi-tasks'] }); qc.invalidateQueries({ queryKey: ['bi-loop-stats'] }); };
+
+  const generate = async () => {
+    setGenerating(true);
+    try {
+      const p = await biApi.generateTasks(true);
+      if (!p.created) { toast(`Không có việc mới (${p.already_open} điểm đã có việc đang mở).`); return; }
+      const msg = `Sẽ tạo ${p.created} việc nhắc đơn cho điểm bán Đến hạn/Trễ đơn${p.no_owner ? ` (${p.no_owner} điểm chưa có sale phụ trách)` : ''}. Tiếp tục?`;
+      if (!window.confirm(msg)) return;
+      const r = await biApi.generateTasks(false);
+      toast.success(`Đã tạo ${r.created} việc nhắc đơn`); refresh();
+    } catch (x) { toast.error(x.response?.data?.message || 'Lỗi'); } finally { setGenerating(false); }
+  };
+
+  const callbackDue = tasks.filter(t => t.overdue_callback).length;
+  const noPhone = tasks.filter(t => (t.status === 'Mới' || t.status === 'Đã liên hệ') && !t.contacts.length).length;
+
+  return (
+    <div className="space-y-4">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">☎️ Nhắc đơn điểm bán MT</h1>
+          <p className="text-xs text-gray-500 mt-1">Điểm bán đến hạn / trễ đơn theo nhịp đặt → giao đúng sale phụ trách → gọi theo SĐT điểm bán → ghi kết quả → hệ thống đo xem đã ra đơn chưa.</p>
+        </div>
+        {canManage && <button onClick={generate} disabled={generating} className="btn-primary btn-sm">{generating ? 'Đang xử lý...' : '🔔 Sinh việc nhắc đơn'}</button>}
+      </div>
+
+      {canManage && <LoopStats />}
+
+      <div className="card">
+        <div className="flex flex-wrap gap-2 items-center">
+          {TABS.map(t => <button key={t.key} onClick={() => setTab(t.key)} className={`btn-sm ${tab === t.key ? 'btn-primary' : 'btn-secondary'}`}>{t.label}</button>)}
+          {canManage && (
+            <select className="input w-auto" value={rep} onChange={e => setRep(e.target.value)}>
+              <option value="">Tất cả sale</option>
+              <option value="__none">(Chưa gán sale)</option>
+              {(storeData?.reps || []).map(r => <option key={r.code} value={r.code}>{r.name}</option>)}
+            </select>
+          )}
+          <input className="input w-auto" placeholder="Tìm điểm bán..." value={q} onChange={e => setQ(e.target.value)} />
+          <span className="text-xs text-gray-500 ml-auto">{tasks.length} việc{callbackDue ? ` · ${callbackDue} đến hẹn gọi lại` : ''}{tab === 'open' && noPhone ? ` · ${noPhone} chưa có SĐT` : ''}</span>
+        </div>
+      </div>
+
+      {isLoading ? <p className="text-sm text-gray-400">Đang tải...</p> : tasks.length === 0 ? (
+        <div className="card p-8 text-center text-gray-400 text-sm">
+          {tab === 'open' ? (canManage ? 'Chưa có việc nhắc nào. Bấm "Sinh việc nhắc đơn" để tạo từ điểm bán đến hạn/trễ đơn.' : 'Hiện không có việc nhắc nào cho bạn. (Nếu bạn là sale, nhờ Admin liên kết tài khoản với sale trong BI ở trang KPI Sale.)') : 'Không có dữ liệu'}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {tasks.map(t => <TaskCard key={t.id} t={t} results={results} onChanged={refresh} onContacts={setContactTask} />)}
+        </div>
+      )}
+      {contactTask && <StoreContactsModal store={{ store_code: contactTask.store_code, store_name: contactTask.store_name }} onClose={() => { setContactTask(null); refresh(); }} />}
+    </div>
+  );
+}

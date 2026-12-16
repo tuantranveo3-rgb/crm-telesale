@@ -136,6 +136,17 @@ export const biApi = {
   setUserRep: (id, rep) => api.put(`/bi/users/${id}/rep`, { rep }),
   setCustomerChannels: (id, channels) => api.put(`/bi/customers/${id}/channel`, { channels }),
   generateFollowups: (dry) => api.post('/bi/generate-followups', { dry }),
+  setStoreOwner: (code, rep) => api.put(`/bi/stores/${encodeURIComponent(code)}/owner`, { rep }),
+  setStoresOwner: (codes, rep) => api.put('/bi/stores-owner/bulk', { codes, rep }),
+  contacts: (code) => api.get(`/bi/stores/${encodeURIComponent(code)}/contacts`),
+  addContact: (code, data) => api.post(`/bi/stores/${encodeURIComponent(code)}/contacts`, data),
+  updateContact: (id, data) => api.put(`/bi/contacts/${id}`, data),
+  deleteContact: (id) => api.delete(`/bi/contacts/${id}`),
+  tasks: (params) => api.get('/bi/tasks', { params }),
+  generateTasks: (dry) => api.post('/bi/tasks/generate', { dry }),
+  logTask: (id, data) => api.post(`/bi/tasks/${id}/log`, data),
+  dismissTask: (id, note) => api.post(`/bi/tasks/${id}/dismiss`, { note }),
+  loopStats: (days) => api.get('/bi/loop/stats', { params: { days } }),
 };
 
 export const settingsApi = {
