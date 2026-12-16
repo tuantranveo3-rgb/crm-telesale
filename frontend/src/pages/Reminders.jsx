@@ -41,8 +41,42 @@ function LogForm({ task, results, onDone }) {
   );
 }
 
+const SHIP_LABEL = { on_time: 'Đúng hạn', late_carrier: 'NT giao trễ', late_internal: 'Trễ (chọn DV chưa phù hợp)', pending: 'Đang giao' };
+
+function Brief({ code }) {
+  const { data, isLoading } = useQuery({ queryKey: ['bi-brief', code], queryFn: () => biApi.storeBrief(code) });
+  if (isLoading) return <p className="text-xs text-gray-400 mt-3">Đang tải thông tin đơn...</p>;
+  if (!data) return null;
+  const { store: s, shipments, recent_skus, debt } = data;
+  return (
+    <div className="mt-3 rounded border border-primary-100 bg-primary-50/40 p-3 text-sm space-y-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div><div className="text-xs text-gray-500">Đơn gần nhất</div><div className="font-medium">{formatDate(s.last_order)}</div><div className="text-xs text-gray-400">{s.days_since} ngày trước</div></div>
+        <div><div className="text-xs text-gray-500">Nhịp đặt</div><div className="font-medium">{s.cycle_days ? `~${Math.round(s.cycle_days)} ngày/đơn` : '—'}</div><div className="text-xs text-gray-400">{s.orders_12m} đơn / 12 tháng</div></div>
+        <div><div className="text-xs text-gray-500">Doanh thu TB 6 tháng</div><div className="font-medium">{formatShortMoney(s.avg_month_6m)}/tháng</div><div className="text-xs text-gray-400">{s.trend_pct != null ? `xu hướng 3T ${s.trend_pct >= 0 ? '▲' : '▼'} ${Math.abs(s.trend_pct)}%` : ''}</div></div>
+        <div><div className="text-xs text-gray-500">Công nợ</div><div className={`font-medium ${debt?.overdue > 0 ? 'text-red-600' : ''}`}>{debt ? formatShortMoney(debt.total) : 'Không có'}</div>{debt?.overdue > 0 && <div className="text-xs text-red-600">quá hạn {formatShortMoney(debt.overdue)}</div>}</div>
+      </div>
+      {recent_skus.length > 0 && (
+        <div>
+          <div className="text-xs font-medium text-gray-600 mb-1">SKU mua gần nhất</div>
+          <div className="table-container"><table className="table"><thead><tr><th>SKU</th><th>Mua lần cuối</th><th className="text-right">SL 90 ngày</th><th className="text-right">SL 12 tháng</th></tr></thead>
+            <tbody>{recent_skus.map(k => <tr key={k.sku}><td><span className="font-medium">{k.sku}</span> <span className="text-xs text-gray-400">{k.name}</span></td><td>{formatDate(k.last_date)}</td><td className="text-right">{k.qty_90d || 0}</td><td className="text-right">{k.qty_12m}</td></tr>)}</tbody></table></div>
+        </div>
+      )}
+      <div>
+        <div className="text-xs font-medium text-gray-600 mb-1">Vận đơn gần đây</div>
+        {shipments.length === 0 ? <p className="text-xs text-gray-400">Chưa có vận đơn khớp với điểm bán này.</p> : (
+          <div className="table-container"><table className="table"><thead><tr><th>Ngày gửi</th><th>PO</th><th>Mã vận đơn</th><th>Kết quả</th></tr></thead>
+            <tbody>{shipments.map(h => <tr key={h.tracking_code}><td>{formatDate(h.ship_date)}</td><td>{h.po_ref || '—'}</td><td className="font-mono text-xs">{h.tracking_code}</td><td className={h.outcome?.startsWith('late') ? 'text-red-600' : ''}>{SHIP_LABEL[h.outcome] || h.status_raw || '—'}{h.delivered_date ? ` · giao ${formatDate(h.delivered_date)}` : ''}</td></tr>)}</tbody></table></div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function TaskCard({ t, results, onChanged, onContacts }) {
   const [logging, setLogging] = useState(false);
+  const [brief, setBrief] = useState(false);
   const isOpen = t.status === 'Mới' || t.status === 'Đã liên hệ';
   const dismiss = async () => {
     if (!window.confirm('Bỏ qua việc nhắc này?')) return;
@@ -76,12 +110,15 @@ function TaskCard({ t, results, onChanged, onContacts }) {
 
       <div className="mt-3 flex items-center gap-2 flex-wrap">
         {t.contacts.length ? t.contacts.map(c => (
-          <a key={c.id} href={`tel:${c.phone}`} className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1 text-sm text-primary-700 hover:bg-primary-100">
+          <a key={c.id} href={`tel:${c.phone}`} onClick={() => setBrief(true)} className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1 text-sm text-primary-700 hover:bg-primary-100">
             📞 {c.phone}{c.name ? ` · ${c.name}` : ''}{c.is_primary ? ' ★' : ''}
           </a>
         )) : <span className="text-xs text-red-500">Chưa có SĐT của điểm bán này</span>}
         <button className="text-xs text-primary-600" onClick={() => onContacts(t)}>{t.contacts.length ? 'Sửa SĐT' : '＋ Thêm SĐT'}</button>
       </div>
+
+      <div className="mt-2"><button className="text-xs text-primary-600" onClick={() => setBrief(!brief)}>{brief ? '▾ Ẩn thông tin đơn hàng' : '▸ Xem thông tin đơn hàng'}</button></div>
+      {brief && <Brief code={t.store_code} />}
 
       {t.result && (
         <p className="text-xs text-gray-500 mt-2">

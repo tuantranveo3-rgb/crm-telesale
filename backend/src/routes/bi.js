@@ -235,6 +235,35 @@ const canEditStore = async (db, user, code) => {
   return !!(s && (user.role === 'Telesale' || (mine && s.owner_rep === mine)));
 };
 const prep = async () => { await bi.ensureTables(); const db = await getDb(); await biLoop.ensureTables(db); return db; };
+router.get('/stores/:code/brief', authenticate, async (req, res) => {
+  try { const db = await prep(); res.json(await biLoop.storeBrief(db, req.params.code)); } catch (err) { fail(res, err); }
+});
+
+// Gợi ý SĐT từ danh mục khách hàng CRM: khớp theo tên/địa chỉ với điểm bán (hoặc tìm theo q). Sale chỉ thấy khách mình phụ trách.
+router.get('/stores/:code/customer-suggestions', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    const store = await db.get('SELECT store_name, chain FROM bi_stores WHERE store_code = ?', [req.params.code]);
+    if (!store) return res.status(404).json({ message: 'Không tìm thấy điểm bán' });
+    const conds = ["phone IS NOT NULL AND phone <> ''"], params = [];
+    if (req.user.role === 'Sale') { conds.push('assigned_sale_id = ?'); params.push(req.user.user_id); }
+    const q = String(req.query.q || '').trim();
+    if (q) { conds.push('(customer_name LIKE ? OR phone LIKE ? OR address LIKE ?)'); params.push(`%${q}%`, `%${q}%`, `%${q}%`); }
+    const rows = await db.all(`SELECT customer_id, customer_name, phone, address, chain_system FROM customers WHERE ${conds.join(' AND ')} LIMIT 2000`, params);
+    const toks = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3);
+    const st = new Set(toks(store.store_name));
+    const known = await bi.knownChannels();
+    const scored = rows.map(c => {
+      const ct = toks(c.customer_name + ' ' + (c.address || ''));
+      let score = ct.filter(w => st.has(w)).length;
+      const ch = bi.resolveChannels({ chain_system: c.chain_system, bi_channel: null }, known).channels;
+      if (ch.includes(store.chain)) score += 2;
+      return { ...c, score };
+    }).filter(c => q || c.score >= 2).sort((a, b) => b.score - a.score).slice(0, 8);
+    res.json({ data: scored });
+  } catch (err) { fail(res, err); }
+});
+
 router.get('/stores/:code/contacts', authenticate, async (req, res) => {
   try { const db = await prep(); res.json({ data: await biLoop.listContacts(db, req.params.code) }); }
   catch (err) { fail(res, err); }
