@@ -6,6 +6,7 @@ const bi = require('../services/biSync');
 const biSales = require('../services/biSales');
 const biLoop = require('../services/biLoop');
 const biInsights = require('../services/biInsights');
+const biSkuOps = require('../services/biSkuOps');
 
 const router = express.Router();
 const FU_PREFIX = '[BI nhắc đơn]';
@@ -319,6 +320,29 @@ router.get('/insights', authenticate, async (req, res) => {
     else { rep = await repOfUser(db, req.user); if (!rep) return res.json({ unlinked: true, insights: [], kpi: [] }); }
     res.json(await biInsights.build(db, { rep }));
   } catch (err) { fail(res, err); }
+});
+// SKU cần chào: sắp mất + chào thêm. Quyền xem giống Nhận định; ghi "đã chào" theo quyền với từng điểm bán.
+router.get('/sku-ops', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    let rep = null;
+    if (canManage(req.user)) rep = req.query.rep ? String(req.query.rep) : null;
+    else { rep = await repOfUser(db, req.user); if (!rep) return res.json({ unlinked: true, risk: [], add: [], chain_wide: [] }); }
+    const reps = canManage(req.user) ? [...await biSales.repsMap(db)].map(([code, name]) => ({ code, name })) : undefined;
+    res.json({ ...await biSkuOps.list(db, { rep }), reps });
+  } catch (err) { fail(res, err); }
+});
+const offerBody = async (db, req) => {
+  const store_code = String(req.body?.store_code || ''), sku = String(req.body?.sku || '');
+  if (!store_code || !sku) throw Object.assign(new Error('Thiếu điểm bán hoặc SKU'), { status: 400 });
+  if (!(await canEditStore(db, req.user, store_code))) throw Object.assign(new Error('Bạn không phụ trách điểm bán này'), { status: 403 });
+  return { store_code, sku, user_id: req.user.user_id };
+};
+router.post('/sku-ops/offer', authenticate, async (req, res) => {
+  try { const db = await prep(); res.status(201).json(await biSkuOps.offer(db, await offerBody(db, req))); } catch (err) { fail(res, err); }
+});
+router.post('/sku-ops/undo', authenticate, async (req, res) => {
+  try { const db = await prep(); await biSkuOps.undoOffer(db, await offerBody(db, req)); res.json({ ok: true }); } catch (err) { fail(res, err); }
 });
 router.post('/tasks/care', authenticate, authorize('Admin', 'Manager'), async (req, res) => {
   try { const db = await prep(); res.status(201).json(await biLoop.createCareTasks(db, Array.isArray(req.body?.codes) ? req.body.codes : [], req.body?.reason)); }

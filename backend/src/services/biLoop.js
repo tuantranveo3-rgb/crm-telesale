@@ -203,7 +203,7 @@ async function listTasks(db, { rep, status, onlyUnassigned, q, limit = 300 }) {
       }
     }
   }
-  const hintMap = await biSales.skuHintsBulk(db, rows.filter(r => r.is_open));
+  const hintMap = await require('./biSkuOps').hints(db, rows.filter(r => r.is_open));
   const data = [];
   for (const r of rows) {
     const hints = r.is_open ? hintMap.get(r.store_code) || null : null;

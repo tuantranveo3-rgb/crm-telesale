@@ -9,6 +9,9 @@ import { formatDate, formatShortMoney } from '../utils/constants';
 const CLS_BADGE = { A: 'badge-red', B: 'badge-yellow', C: 'badge-gray' };
 const delta = (v) => <span className={v < 0 ? 'text-red-600' : 'text-green-600'}>{v < 0 ? '−' : '+'}{formatShortMoney(Math.abs(v))}</span>;
 
+const LINK_LABEL = { '/reminders': 'Mở danh sách gọi', '/order-rhythm': 'Gán sale', '/sku-ops': 'Mở SKU cần chào' };
+const OUTLOOK = { dat: ['Đã đạt', 'badge-green'], chac: ['Khả năng cao đạt', 'badge-green'], theo_doi: ['Chưa chắc', 'badge-yellow'], kho: ['Khó đạt', 'badge-red'] };
+
 const STORE_COLS = {
   risk: [['Tiền hàng chưa về', r => <strong>{formatShortMoney(r.at_risk)}</strong>], ['Chưa đặt', r => `${r.days_since} ngày`], ['Nhịp đặt', r => r.cycle_days ? `~${Math.round(r.cycle_days)} ngày` : '—'], ['Nợ quá hạn', r => r.overdue > 0 ? <span className="text-red-600">{formatShortMoney(r.overdue)}</span> : '—']],
   delta: [['3 tháng trước', r => formatShortMoney(r.prev)], ['3 tháng gần nhất', r => formatShortMoney(r.cur)], ['Chênh lệch', r => delta(r.delta)], ['Trạng thái', r => r.status]],
@@ -17,11 +20,12 @@ const STORE_COLS = {
 };
 
 function Rows({ item }) {
-  if (item.columns === 'sku') {
+  if (item.columns === 'sku_store') {
     return (
-      <div className="table-container"><table className="table">
-        <thead><tr><th>SKU</th><th>Chuỗi</th><th className="text-right">Đang bán</th><th className="text-right">Còn thiếu</th><th className="text-right">Ước tính thêm/quý</th></tr></thead>
-        <tbody>{item.rows.map(r => <tr key={r.chain + r.sku}><td><span className="font-medium">{r.sku}</span> <span className="text-xs text-gray-400">{r.name}</span></td><td>{r.chain}</td><td className="text-right">{r.active}/{r.total}</td><td className="text-right">{r.total - r.active}</td><td className="text-right font-medium">{formatShortMoney(r.value)}</td></tr>)}</tbody>
+      <div className="table-container" style={{ maxHeight: 380, overflowY: 'auto' }}><table className="table">
+        <thead><tr><th>SKU</th><th>Điểm bán</th><th>Sale</th><th>Tình trạng</th><th className="text-right">Giá trị/quý</th></tr></thead>
+        <tbody>{item.rows.map(r => <tr key={r.store_code + r.sku}><td><span className="font-medium">{r.sku}</span><div className="text-xs text-gray-400">{r.name}</div></td><td>{r.store_name}<div className="text-xs text-gray-400">{r.chain}</div></td><td>{r.rep_name || <span className="text-red-500">Chưa gán</span>}</td>
+          <td className="text-sm">{r.skipped ? `Bỏ qua ${r.skipped} đơn, mua lần cuối ${formatDate(r.last_date)}` : `${r.selling}/${r.total} điểm cùng chuỗi đang bán`}</td><td className="text-right font-medium">{formatShortMoney(r.value)}</td></tr>)}</tbody>
       </table></div>
     );
   }
@@ -64,8 +68,8 @@ function InsightCard({ item, index, canManage }) {
           <ul className="mt-1.5 space-y-1 text-sm text-gray-600">{item.causes.map((c, i) => <li key={i}>{c}</li>)}</ul>
           <p className="mt-2 text-sm"><strong>Nên làm:</strong> {item.action}</p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button className="btn-secondary btn-sm" onClick={() => setOpen(!open)}>{open ? 'Ẩn danh sách' : `Xem ${item.rows.length} ${item.columns === 'sku' ? 'SKU' : 'điểm bán'}`}</button>
-            {item.link && <Link to={item.link} className="btn-primary btn-sm">{item.link === '/reminders' ? 'Mở danh sách gọi' : 'Gán sale'}</Link>}
+            {item.rows.length > 0 && <button className="btn-secondary btn-sm" onClick={() => setOpen(!open)}>{open ? 'Ẩn danh sách' : `Xem ${item.rows.length} ${item.columns === 'sku_store' ? 'SKU' : 'điểm bán'}`}</button>}
+            {item.link && <Link to={item.link} className="btn-primary btn-sm">{LINK_LABEL[item.link] || 'Mở'}</Link>}
             {item.care && canManage && <button className="btn-primary btn-sm" disabled={busy} onClick={assign}>{busy ? 'Đang giao...' : 'Giao việc cho sale'}</button>}
             <span className="text-xs text-gray-400">{item.formula}</span>
           </div>
@@ -76,35 +80,45 @@ function InsightCard({ item, index, canManage }) {
   );
 }
 
+function KpiRow({ k, onClick, mark, bold }) {
+  const o = OUTLOOK[k.outlook];
+  return (
+    <tr className={onClick ? 'cursor-pointer hover:bg-gray-50' : 'bg-gray-50'} onClick={onClick}>
+      <td className={bold ? 'font-semibold' : 'font-medium'}>{mark} {k.rep_name}</td>
+      <td className="text-right whitespace-nowrap">{formatShortMoney(k.revenue)}</td>
+      <td className="text-right whitespace-nowrap">{k.target ? formatShortMoney(k.target) : '—'}</td>
+      <td className="text-right whitespace-nowrap">{k.forecast != null ? <><strong>{formatShortMoney(k.forecast)}</strong><div className="text-xs text-gray-400">{formatShortMoney(k.forecast_low)} – {formatShortMoney(k.forecast_high)}</div></> : '—'}</td>
+      <td>{o ? <span className={o[1]}>{o[0]}</span> : '—'}</td>
+      <td className="text-right whitespace-nowrap">{k.due_count != null ? <>{k.due_count} điểm<div className="text-xs text-gray-400">~{formatShortMoney(k.due_value)}</div></> : ''}</td>
+    </tr>
+  );
+}
+
 function Kpi({ d }) {
   const [open, setOpen] = useState(null);
   if (!d.kpi.length) return null;
-  const tone = (p) => p == null ? '' : p >= 100 ? 'text-green-600' : p >= 90 ? 'text-amber-600' : 'text-red-600';
+  const has = d.kpi.some(k => k.forecast != null);
   return (
     <div className="card p-4">
-      <div className="font-semibold">Dự báo chỉ tiêu tháng {Number(d.kpi_month.slice(5))}</div>
+      <div className="font-semibold">Ước tính cuối tháng {Number(d.kpi_month.slice(5))}</div>
       <p className="text-xs text-gray-500 mt-0.5 mb-3">
-        {d.pace ? <>Số liệu đến ngày {d.kpi_day}/{d.kpi_days}. {d.pace.months > 0 && <>Theo {d.pace.months} tháng gần nhất, đến ngày này thường đạt khoảng {d.pace.pct}% doanh thu cả tháng. Khoảng trong ngoặc là mức thấp và cao nhất từng xảy ra.</>}</> : 'Chưa đủ dữ liệu để dự báo. Hãy đồng bộ lại từ BI, hoặc chờ qua vài ngày đầu tháng.'}
+        {has ? <>Số liệu đến ngày {d.kpi_day}/{d.kpi_days}. Ước tính = đã đạt + doanh thu thường có thêm từ ngày này tới cuối tháng (trung bình 6 tháng). Dòng nhỏ là mức thấp và cao nhất nếu tháng này giống một trong 6 tháng đó; thử trên năm qua, kết quả thật nằm trong khoảng này khoảng 72% số lần.</>
+          : 'Chưa đủ dữ liệu để ước tính. Hãy bấm "Đồng bộ từ BI" ở trang Nhịp đặt đơn.'}
       </p>
       <div className="table-container"><table className="table">
-        <thead><tr><th>Sale</th><th className="text-right">Đã đạt</th><th className="text-right">Chỉ tiêu</th><th className="text-right">% hiện tại</th><th className="text-right">Dự báo cuối tháng</th><th className="text-right">% dự báo</th><th className="text-right">Còn thiếu</th><th className="text-right" title="Tổng giá trị đơn trung bình của các điểm đang đến hạn/trễ đơn">Đơn đang chờ nhắc</th></tr></thead>
-        <tbody>{d.kpi.map(k => { const key = k.rep || '-'; return (
-          <Fragment key={key}>
-            <tr className="cursor-pointer hover:bg-gray-50" onClick={() => setOpen(open === key ? null : key)}>
-              <td className="font-medium">{open === key ? '▾' : '▸'} {k.rep_name}</td>
-              <td className="text-right whitespace-nowrap">{formatShortMoney(k.revenue)}</td>
-              <td className="text-right whitespace-nowrap">{k.target ? formatShortMoney(k.target) : '—'}</td>
-              <td className="text-right">{k.pct != null ? `${k.pct}%` : '—'}</td>
-              <td className="text-right whitespace-nowrap">{k.forecast ? <>{formatShortMoney(k.forecast)} <span className="text-xs text-gray-400">({formatShortMoney(k.forecast_low)}–{formatShortMoney(k.forecast_high)})</span></> : '—'}</td>
-              <td className={`text-right font-semibold ${tone(k.forecast_pct)}`}>{k.forecast_pct != null ? `${k.forecast_pct}%` : '—'}</td>
-              <td className="text-right whitespace-nowrap">{k.gap ? formatShortMoney(k.gap) : k.gap === 0 ? 'Đã đủ' : '—'}</td>
-              <td className="text-right whitespace-nowrap">{formatShortMoney(k.recoverable)}</td>
-            </tr>
-            {open === key && <tr><td colSpan={8} className="bg-gray-50 text-sm">
-              {k.short_stores.length ? <><strong>Điểm bán còn thiếu nhiều nhất so với chỉ tiêu:</strong> {k.short_stores.map(s => `${s.store_name} (thiếu ${formatShortMoney(s.gap)}, ${s.status.toLowerCase()})`).join('; ')}</> : 'Không có chỉ tiêu theo điểm bán, hoặc các điểm đều đã đạt.'}
-            </td></tr>}
-          </Fragment>
-        ); })}</tbody>
+        <thead><tr><th>Sale</th><th className="text-right">Đã đạt</th><th className="text-right">Chỉ tiêu</th><th className="text-right">Ước cả tháng</th><th>Khả năng</th><th className="text-right" title="Điểm bán tới nhịp đặt trước cuối tháng và tổng đơn trung bình của họ">Còn có thể đặt</th></tr></thead>
+        <tbody>
+          {d.kpi_total && <KpiRow k={{ ...d.kpi_total, rep_name: 'Toàn mảng MT' }} bold />}
+          {d.kpi.map(k => { const key = k.rep || '-', on = open === key; return (
+            <Fragment key={key}>
+              <KpiRow k={k} mark={on ? '▾' : '▸'} onClick={() => setOpen(on ? null : key)} />
+              {on && <tr><td colSpan={6} className="bg-gray-50 text-sm space-y-1">
+                {k.due_stores.length > 0 && <div><strong>Gọi để lấy đơn trong tháng:</strong> {k.due_stores.map(s => `${s.store_name} (~${formatShortMoney(s.value)}, ${s.status === 'Đúng nhịp' ? `dự kiến ${formatDate(s.next)}` : s.status.toLowerCase()})`).join('; ')}</div>}
+                <div>{k.short_stores.length ? <><strong>Còn thiếu nhiều nhất so với chỉ tiêu điểm bán:</strong> {k.short_stores.map(s => `${s.store_name} (thiếu ${formatShortMoney(s.gap)})`).join('; ')}</> : 'Không có chỉ tiêu theo điểm bán, hoặc các điểm đều đã đạt.'}</div>
+              </td></tr>}
+            </Fragment>
+          ); })}
+        </tbody>
       </table></div>
     </div>
   );
@@ -146,9 +160,9 @@ export default function Insights() {
                 <span>{b.title}. Nhập số cho nhóm này trước.</span><Link to="/order-rhythm" className="btn-secondary btn-sm">Nhập SĐT</Link>
               </div>
             ))}
+            <Kpi d={d} />
             {d.insights.length === 0 && <div className="card p-6 text-sm text-gray-500">Không có vấn đề nào đủ lớn để nêu.</div>}
             {d.insights.map((it, i) => <InsightCard key={it.id} item={it} index={i + 1} canManage={canManage} />)}
-            <Kpi d={d} />
           </>
         )}
     </div>

@@ -111,8 +111,8 @@ function TaskCard({ t, results, onChanged, onContacts }) {
       {t.debt && t.debt.overdue > 0 && <p className="text-xs text-red-600 mt-1">⚠ Nợ quá hạn {formatShortMoney(t.debt.overdue)} (tổng nợ {formatShortMoney(t.debt.total)}){t.debt_first ? ' — lớn hơn một đơn trung bình, nên hỏi kế toán về công nợ trước khi chốt đơn.' : '.'}</p>}
       {t.hints && (t.hints.slow.length > 0 || t.hints.missing.length > 0) && (
         <div className="text-xs text-gray-600 mt-2 space-y-0.5">
-          {t.hints.slow.length > 0 && <div>🐢 SKU chậm: {t.hints.slow.map(s => `${s.sku} (${s.days_since} ngày)`).join(', ')}</div>}
-          {t.hints.missing.length > 0 && <div>➕ Gợi ý SKU còn thiếu: {t.hints.missing.map(s => s.sku).join(', ')}</div>}
+          {t.hints.slow.length > 0 && <div>🐢 SKU sắp mất: {t.hints.slow.map(s => `${s.sku} (bỏ qua ${s.skipped} đơn)`).join(', ')}</div>}
+          {t.hints.missing.length > 0 && <div>➕ SKU nên chào thêm: {t.hints.missing.map(s => s.sku).join(', ')}</div>}
         </div>
       )}
 
