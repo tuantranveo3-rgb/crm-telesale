@@ -218,7 +218,24 @@ async function loopStats(db, { days = 60 } = {}) {
   return { days, since, total: { ...all, order_rate: all.total ? Math.round(all.ordered / all.total * 1000) / 10 : 0, avg_days_to_order: all.ordered ? Math.round(all.days_to_order_sum / all.ordered * 10) / 10 : null }, by_rep: out };
 }
 
+/** Tóm tắt để báo trên menu / đầu trang: việc đang mở, đến hẹn gọi lại, chưa có SĐT, (quản lý) điểm đến hạn chưa có việc. */
+async function summary(db, { rep, onlyUnassigned = false, withPending = false } = {}) {
+  await ensureTables(db);
+  await reconcile(db);
+  const conds = ["r.status IN ('Mới','Đã liên hệ')"], params = [];
+  if (onlyUnassigned) conds.push('s.owner_rep IS NULL');
+  else if (rep) { conds.push('s.owner_rep = ?'); params.push(rep); }
+  const rows = await db.all(`SELECT r.status, r.callback_date, r.store_code, (SELECT COUNT(*) FROM bi_store_contacts c WHERE c.store_code = r.store_code) AS ph
+    FROM bi_reminders r JOIN bi_stores s ON s.store_code = r.store_code WHERE ${conds.join(' AND ')}`, params);
+  const t = today();
+  const out = { open: rows.length, fresh: rows.filter(r => r.status === 'Mới').length,
+    callback_due: rows.filter(r => r.callback_date && r.callback_date <= t).length, no_phone: rows.filter(r => !r.ph).length };
+  if (withPending) out.pending = (await generate(db, { dry: true })).created;
+  return out;
+}
+
 module.exports = {
+  summary,
   ensureTables, RESULTS, OPEN, listContacts, addContact, updateContact, deleteContact, contactCounts,
   reconcile, generate, listTasks, logResult, dismiss, loopStats,
 };

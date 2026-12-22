@@ -144,6 +144,7 @@ export const biApi = {
   addContact: (code, data) => api.post(`/bi/stores/${encodeURIComponent(code)}/contacts`, data),
   updateContact: (id, data) => api.put(`/bi/contacts/${id}`, data),
   deleteContact: (id) => api.delete(`/bi/contacts/${id}`),
+  tasksSummary: () => api.get('/bi/tasks/summary'),
   tasks: (params) => api.get('/bi/tasks', { params }),
   generateTasks: (dry) => api.post('/bi/tasks/generate', { dry }),
   logTask: (id, data) => api.post(`/bi/tasks/${id}/log`, data),

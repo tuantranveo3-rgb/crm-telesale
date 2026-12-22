@@ -309,6 +309,14 @@ router.get('/tasks', authenticate, async (req, res) => {
     res.json({ data, results: biLoop.RESULTS, mine: scope.rep && scope.rep !== '__nobody__' ? scope.rep : null });
   } catch (err) { fail(res, err); }
 });
+router.get('/tasks/summary', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    const scope = await scopeRep(db, req);
+    if (scope.rep === '__nobody__') return res.json({ open: 0, fresh: 0, callback_due: 0, no_phone: 0 });
+    res.json(await biLoop.summary(db, { ...scope, withPending: canManage(req.user) && !scope.rep && !scope.onlyUnassigned }));
+  } catch (err) { fail(res, err); }
+});
 router.post('/tasks/generate', authenticate, authorize('Admin', 'Manager'), async (req, res) => {
   try {
     const db = await prep();

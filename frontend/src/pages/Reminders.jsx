@@ -179,7 +179,7 @@ export default function Reminders() {
   const { data: storeData } = useQuery({ queryKey: ['bi-reps'], queryFn: () => biApi.stores({ q: '__none__' }), enabled: canManage, staleTime: 600000 });
   const tasks = data?.data || [];
   const results = data?.results || {};
-  const refresh = () => { qc.invalidateQueries({ queryKey: ['bi-tasks'] }); qc.invalidateQueries({ queryKey: ['bi-loop-stats'] }); };
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['bi-tasks'] }); qc.invalidateQueries({ queryKey: ['bi-tasks-summary'] }); qc.invalidateQueries({ queryKey: ['bi-loop-stats'] }); };
 
   const generate = async () => {
     setGenerating(true);

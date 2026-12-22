@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useQuery } from '@tanstack/react-query';
-import { followUpsApi } from '../api';
+import { followUpsApi, biApi } from '../api';
 
 const NAV_ITEMS = [
   { path: '/', icon: '📊', label: 'Dashboard' },
@@ -10,7 +10,7 @@ const NAV_ITEMS = [
   { path: '/call-logs', icon: '📞', label: 'Cuộc gọi' },
   { path: '/follow-ups', icon: '🔔', label: 'Follow-up', badge: true },
   { path: '/pipeline', icon: '💼', label: 'Pipeline' },
-  { path: '/reminders', icon: '☎️', label: 'Nhắc đơn' },
+  { path: '/reminders', icon: '☎️', label: 'Nhắc đơn', remBadge: true },
   { path: '/order-rhythm', icon: '📦', label: 'Nhịp đặt đơn' },
   { path: '/sale-kpi', icon: '🎯', label: 'KPI Sale' },
   { path: '/reports', icon: '📈', label: 'Báo cáo' },
@@ -37,6 +37,8 @@ export default function Layout({ children }) {
     refetchInterval: 60000,
   });
 
+  const { data: rem } = useQuery({ queryKey: ['bi-tasks-summary'], queryFn: biApi.tasksSummary, refetchInterval: 120000, retry: false });
+  const remCount = (rem?.open || 0) + (rem?.pending || 0);
   const badgeCount = (followData?.pagination?.total || 0) + (overdueData?.pagination?.total || 0);
   const todayCount = followData?.pagination?.total || 0;
   const overdueCount = overdueData?.pagination?.total || 0;
@@ -47,12 +49,12 @@ export default function Layout({ children }) {
     if (alertShown.current) return;
     const sessionKey = `followup_alert_${user?.user_id}_${new Date().toISOString().split('T')[0]}`;
     if (sessionStorage.getItem(sessionKey)) return;
-    if ((todayCount > 0 || overdueCount > 0) && followData && overdueData) {
+    if ((todayCount > 0 || overdueCount > 0 || remCount > 0) && followData && overdueData) {
       alertShown.current = true;
       sessionStorage.setItem(sessionKey, '1');
       setShowAlert(true);
     }
-  }, [todayCount, overdueCount, followData, overdueData, user?.user_id]);
+  }, [todayCount, overdueCount, remCount, followData, overdueData, user?.user_id]);
 
   const handleLogout = () => { logout(); navigate('/login'); };
 
@@ -69,6 +71,8 @@ export default function Layout({ children }) {
               <div className="mt-1 space-y-0.5 text-sm text-gray-600">
                 {todayCount > 0 && <p>• <strong className="text-primary-600">{todayCount}</strong> follow-up cần xử lý hôm nay</p>}
                 {overdueCount > 0 && <p>• <strong className="text-red-600">{overdueCount}</strong> follow-up đã quá hạn</p>}
+                {rem?.open > 0 && <p>• <strong className="text-red-600">{rem.open}</strong> điểm bán cần <Link to="/reminders" onClick={() => setShowAlert(false)} className="underline">nhắc đơn</Link>{rem.callback_due > 0 ? ` (${rem.callback_due} đến hẹn gọi lại)` : ''}</p>}
+                {rem?.pending > 0 && <p>• <strong className="text-amber-600">{rem.pending}</strong> điểm đến hạn/trễ đơn chưa có việc nhắc</p>}
               </div>
               <Link to="/follow-ups" onClick={() => setShowAlert(false)} className="mt-2 inline-block text-xs text-primary-600 font-medium hover:underline">
                 Xem ngay →
@@ -110,6 +114,11 @@ export default function Layout({ children }) {
               >
                 <span className="text-base">{item.icon}</span>
                 <span className="flex-1">{item.label}</span>
+                {item.remBadge && remCount > 0 && (
+                  <span className="bg-red-500 text-white text-xs rounded-full min-w-[20px] h-5 flex items-center justify-center px-1.5 font-bold">
+                    {remCount > 99 ? '99+' : remCount}
+                  </span>
+                )}
                 {item.badge && badgeCount > 0 && (
                   <span className="bg-red-500 text-white text-xs rounded-full min-w-[20px] h-5 flex items-center justify-center px-1.5 font-bold">
                     {badgeCount > 99 ? '99+' : badgeCount}
