@@ -208,6 +208,11 @@ SUMMARIZE(
     // điểm bán không còn trong cửa sổ dữ liệu → xóa
     await db.run('DELETE FROM bi_stores WHERE synced_at IS NULL OR synced_at < ?', [stamp]);
 
+    const daily = new Map();
+    for (const e of stores.values()) for (const [day, v] of e.byDate) daily.set(day, (daily.get(day) || 0) + v);
+    await db.run('DELETE FROM bi_daily');
+    await bulk(db, 'INSERT INTO bi_daily (day, revenue) VALUES (?,?)', [...daily].map(([day, v]) => [day, Math.round(v)]));
+
     let message = `Đồng bộ ${n} điểm bán từ ${rows.length} dòng chứng từ.`;
     // Vận đơn giao hàng: lỗi ở đây không làm hỏng phần điểm bán đã đồng bộ
     try {
@@ -220,7 +225,8 @@ SUMMARIZE(
     try {
       const sk = await biSales.syncSalesAndSku(db);
       const o = sk.owner_sources;
-      message += ` SKU: ${sk.sku_rows} cặp điểm bán×SKU; gắn ${sk.owners}/${sk.stores} điểm bán cho ${sk.reps} sale (DMS ${o.dms}, theo doanh thu ${o.sales}, gán tay ${o.manual}); ${sk.targets} mốc chỉ tiêu; công nợ ${sk.debt_stores} điểm.`;
+      message += ` SKU: ${sk.sku_rows} cặp điểm bán×SKU; gắn ${sk.owners}/${sk.stores} điểm bán cho ${sk.reps} sale (theo chỉ tiêu ${o.kpi}, DMS ${o.dms}, theo doanh thu ${o.sales}, gán tay ${o.manual}); ${sk.targets} mốc chỉ tiêu; công nợ ${sk.debt_stores} điểm.`;
+      if (sk.missing.length) message += ` Cảnh báo — BI không còn đọc được: ${sk.missing.join(', ')}; CRM đang giữ số liệu lần trước.`;
     } catch (e) {
       message += ` Cảnh báo — chưa đồng bộ được SKU/doanh thu sale: ${e.message}`;
     }

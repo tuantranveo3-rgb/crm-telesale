@@ -12,7 +12,7 @@ export default function StoreContactsModal({ store, onClose }) {
   const [form, setForm] = useState({ name: '', phone: '', role: '' });
   const [saving, setSaving] = useState(false);
   const refresh = () => { qc.invalidateQueries({ queryKey: key }); qc.invalidateQueries({ queryKey: ['bi-tasks'] }); };
-  const err = (e) => toast.error(e.response?.data?.message || 'Không lưu được');
+  const err = (e) => toast.error(e.message || 'Không lưu được');
 
   const add = async (e) => {
     e.preventDefault();

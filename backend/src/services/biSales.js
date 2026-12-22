@@ -2,9 +2,11 @@
 //
 // SALE PHỤ TRÁCH ĐIỂM BÁN (theo thứ tự ưu tiên):
 //   1. Gán tay trong CRM (bảng bi_store_assign) — không bị đồng bộ ghi đè
-//   2. Bảng điểm bán DMS của BI (dm_diem ban_DMS[Sale_bh]) — nguồn chính thức
-//   3. Sale chiếm doanh thu lớn nhất ở điểm đó, theo mã EE_code trên dòng bán hàng (ưu tiên 6 tháng gần nhất)
-// Sale được nhận diện bằng MÃ (KD2…KD9, TrangNT), không dùng tên vì tên viết khác nhau giữa các bảng.
+//   2. Bảng chỉ tiêu theo điểm bán (RawKPI_Diemban) — sale được giao chỉ tiêu của điểm đó
+//   3. Bảng điểm bán DMS của BI (dm_diem ban_DMS[Sale_bh])
+//   4. Sale chiếm doanh thu lớn nhất ở điểm đó, theo mã EE_code trên dòng bán hàng (ưu tiên 6 tháng gần nhất)
+// BI dùng 2 bộ mã: mã DMS (KD2…KD9, TrangNT) và mã nhân viên (003300…). CRM lưu mã DMS, quy đổi qua dm_nhanvien.
+// Sale được nhận diện bằng MÃ, không dùng tên vì tên viết khác nhau giữa các bảng.
 // Doanh thu của điểm bán được ghi cho sale phụ trách điểm đó (không cộng theo từng dòng).
 
 const { executeDax } = require('./powerbi');
@@ -24,7 +26,7 @@ const dateLit = (ms) => { const d = new Date(ms); return `DATE(${d.getUTCFullYea
 const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/[^a-z0-9]/g, '');
 const ym = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
 const num = (v) => Number(v) || 0;
-const cleanCode = (v) => { const s = String(v == null ? '' : v).trim(); return !s || /^(0|trống|trong|null)$/i.test(s) ? '' : s; };
+const cleanCode = (v) => { const s = String(v == null ? '' : v).trim(); return !s || /^(0|100000|trống|trong|null)$/i.test(s) ? '' : s; };
 
 let ensured = null;
 function ensureTables(db) {
@@ -46,6 +48,8 @@ function ensureTables(db) {
       rep TEXT NOT NULL, ym TEXT NOT NULL, target REAL DEFAULT 0, PRIMARY KEY (rep, ym))`);
     await db.run(`CREATE TABLE IF NOT EXISTS bi_sale_targets_sys (
       rep TEXT NOT NULL, system TEXT NOT NULL, ym TEXT NOT NULL, target REAL DEFAULT 0, PRIMARY KEY (rep, system, ym))`);
+    await db.run(`CREATE TABLE IF NOT EXISTS bi_daily (day DATE PRIMARY KEY, revenue REAL DEFAULT 0)`);   // doanh thu MT theo ngày, để biết nhịp doanh thu trong tháng
+    await db.run(`CREATE TABLE IF NOT EXISTS bi_store_targets (store_code TEXT NOT NULL, ym TEXT NOT NULL, target REAL DEFAULT 0, PRIMARY KEY (store_code, ym))`);
     await db.run(`CREATE TABLE IF NOT EXISTS bi_reps (code TEXT PRIMARY KEY, name TEXT)`);
     await db.run(`CREATE TABLE IF NOT EXISTS bi_store_assign (store_code TEXT PRIMARY KEY, rep TEXT NOT NULL, set_by INTEGER, set_at DATETIME)`);
     await db.run(`CREATE TABLE IF NOT EXISTS bi_chain_listing (chain TEXT NOT NULL, sku TEXT NOT NULL, PRIMARY KEY (chain, sku))`);
@@ -53,6 +57,7 @@ function ensureTables(db) {
       store_code TEXT PRIMARY KEY, total REAL DEFAULT 0, overdue REAL DEFAULT 0, max_age INTEGER, due_date DATE, as_of DATE)`);
     try { await db.run('ALTER TABLE bi_stores ADD COLUMN owner_rep TEXT'); } catch {}
     try { await db.run('ALTER TABLE bi_stores ADD COLUMN owner_source TEXT'); } catch {}
+    try { await db.run('ALTER TABLE bi_reps ADD COLUMN ee TEXT'); } catch {}   // mã nhân viên bên BI (003300…)
     try { await db.run('ALTER TABLE bi_stores ADD COLUMN merch_rep TEXT'); } catch {}
     try { await db.run('ALTER TABLE bi_stores ADD COLUMN dms_rep TEXT'); } catch {}
     try { await db.run('ALTER TABLE users ADD COLUMN bi_rep TEXT'); } catch {}
@@ -69,7 +74,14 @@ async function syncSalesAndSku(db) {
   const monthStart = Date.UTC(new Date(from12).getUTCFullYear(), new Date(from12).getUTCMonth(), 1);
   const mt = (since) => `FILTER(sale, sale[CustomerGroup_2] = "3. MT" && sale[Ngày chứng từ] >= ${dateLit(since)})`;
   const check = (rows, what) => { if (rows.length >= 99_000) throw new Error(`${what}: kết quả quá lớn (${rows.length} dòng).`); return rows; };
-  const optional = async (dax) => { try { return await executeDax(dax); } catch { return null; } };   // nguồn phụ: lỗi thì bỏ qua, không làm hỏng cả lần đồng bộ
+  const missing = [];   // nguồn phụ đọc không được (BI đổi tên bảng/cột…) → giữ dữ liệu lần trước và báo ra thông báo đồng bộ
+  const optional = async (dax, what) => {
+    let rows = null;
+    try { rows = await executeDax(dax); } catch { /* báo ở dưới */ }
+    if (rows && rows.length) return rows;
+    if (what && !missing.includes(what)) missing.push(what);
+    return null;
+  };   // nguồn phụ: lỗi thì bỏ qua, không làm hỏng cả lần đồng bộ
 
   // 1) Danh sách sale (mã → tên)
   const repRows = await executeDax(`EVALUATE SUMMARIZE('dm_KPI nhan vien', 'dm_KPI nhan vien'[Sale], 'dm_KPI nhan vien'[EE_code])`);
@@ -78,6 +90,16 @@ async function syncSalesAndSku(db) {
     const code = cleanCode(r["dm_KPI nhan vien[EE_code]"]); const name = String(r["dm_KPI nhan vien[Sale]"] || '').trim();
     if (code && name && !/^tr[ốo]ng$/i.test(name)) reps.set(code, name);
   }
+  // mã nhân viên (003300) → mã DMS (KD9); bắt đầu từ lần đồng bộ trước để BI thiếu bảng thì vẫn quy đổi được
+  const alias = new Map((await db.all('SELECT code, ee FROM bi_reps WHERE ee IS NOT NULL')).map(r => [r.ee, r.code]));
+  const syncedBefore = alias.size > 0;
+  for (const r of (await optional(`EVALUATE SELECTCOLUMNS('dm_nhanvien', "ee", 'dm_nhanvien'[EE_code], "kd", 'dm_nhanvien'[Esale_code], "ten", 'dm_nhanvien'[ Tên Nhân Viên])`, 'bảng mã nhân viên')) || []) {
+    const kd = cleanCode(r['[kd]']), ee = cleanCode(r['[ee]']), name = String(r['[ten]'] || '').trim();
+    if (!kd) continue;
+    if (!reps.has(kd) && name) reps.set(kd, name);
+    if (ee) alias.set(ee, kd);
+  }
+  const repCode = (v) => { const c = cleanCode(v), k = alias.get(c) || c; return reps.has(k) ? k : ''; };
   // 2) Doanh thu điểm bán × sale(mã) × tháng
   const monthRows = check(await executeDax(`EVALUATE SUMMARIZE(${mt(monthStart)}, sale[Mã đối tượng], sale[EE_code], sale[Năm], sale[Tháng], "dt", SUM(sale[Doanh thu]))`), 'Doanh thu theo tháng');
   // 3) SKU: 12 tháng / 90 ngày gần nhất / 90 ngày trước đó
@@ -86,13 +108,18 @@ async function syncSalesAndSku(db) {
   const skuP90 = check(await executeDax(`EVALUATE SUMMARIZE(FILTER(sale, sale[CustomerGroup_2] = "3. MT" && sale[Ngày chứng từ] >= ${dateLit(now - 180 * DAY)} && sale[Ngày chứng từ] < ${dateLit(now - 90 * DAY)}), sale[Mã đối tượng], sale[SKU], "qty", SUM(sale[Số lượng]))`), 'SKU 90 ngày trước');
   const names = check(await executeDax(`EVALUATE SUMMARIZE(${mt(from12)}, sale[SKU], "ten", MAX(sale[Tên vật tư]), "nhom", MAX(sale[Nhóm SP 1]))`), 'Tên SKU');
   // 4) Nguồn phụ
-  const dmsRows = await optional(`EVALUATE SELECTCOLUMNS(FILTER('dm_diem ban_DMS', NOT ISBLANK('dm_diem ban_DMS'[CES_id])), "ces", 'dm_diem ban_DMS'[CES_id], "bh", 'dm_diem ban_DMS'[Sale_bh], "tb", 'dm_diem ban_DMS'[Sale_tb])`);
-  const targetRows = await optional(`EVALUATE SUMMARIZE('KPI_Doanhso', 'KPI_Doanhso'[EE_code], 'KPI_Doanhso'[Hệ thống], 'KPI_Doanhso'[KPI_Month], "ct", SUM('KPI_Doanhso'[KPI]))`);
-  const listingRows = await optional(`EVALUATE SUMMARIZE('SKU_hethong', 'SKU_hethong'[Kênh Bán Hàng], 'SKU_hethong'[SKUs])`);
-  const asOfRows = await optional(`EVALUATE ROW("d", MAX('Hóa đơn'[Ngày chứng từ]))`);
+  const dmsRows = await optional(`EVALUATE SELECTCOLUMNS(FILTER('dm_diem ban_DMS', NOT ISBLANK('dm_diem ban_DMS'[CES_id])), "ces", 'dm_diem ban_DMS'[CES_id], "bh", 'dm_diem ban_DMS'[Sale_bh], "tb", 'dm_diem ban_DMS'[Sale_tb])`, 'sale theo DMS');
+  // Chỉ tiêu: theo điểm bán (RawKPI_Diemban) + theo hệ thống (RawKPI_Hethong, VD Hasaki); bản BI cũ dùng KPI_Doanhso
+  const kpiStore = await optional(`EVALUATE SUMMARIZE('RawKPI_Diemban', 'RawKPI_Diemban'[Mã đối tượng], 'RawKPI_Diemban'[Kênh Bán Hàng], 'RawKPI_Diemban'[EE_code], 'RawKPI_Diemban'[Month], "ct", SUM('RawKPI_Diemban'[KPI_doanhso]))`);
+  const kpiSys = kpiStore ? await optional(`EVALUATE SUMMARIZE('RawKPI_Hethong', 'RawKPI_Hethong'[Kênh Bán Hàng], 'RawKPI_Hethong'[EE_code], 'RawKPI_Hethong'[Month], "ct", SUM('RawKPI_Hethong'[KPI_doanhso]))`, 'chỉ tiêu theo hệ thống') : null;
+  const kpiOld = kpiStore ? null : await optional(`EVALUATE SUMMARIZE('KPI_Doanhso', 'KPI_Doanhso'[EE_code], 'KPI_Doanhso'[Hệ thống], 'KPI_Doanhso'[KPI_Month], "ct", SUM('KPI_Doanhso'[KPI]))`, 'chỉ tiêu');
+  const pick = (rows, t, sys, mon) => (rows || []).map(r => ({ store: r[`${t}[Mã đối tượng]`] || null, ee: r[`${t}[EE_code]`], system: r[`${t}[${sys}]`], month: r[`${t}[${mon}]`], ct: num(r['[ct]']) }));
+  const targetRows = [...pick(kpiStore, 'RawKPI_Diemban', 'Kênh Bán Hàng', 'Month'), ...pick(kpiSys, 'RawKPI_Hethong', 'Kênh Bán Hàng', 'Month'), ...pick(kpiOld, 'KPI_Doanhso', 'Hệ thống', 'KPI_Month')];
+  const listingRows = await optional(`EVALUATE SUMMARIZE('SKU_hethong', 'SKU_hethong'[Kênh Bán Hàng], 'SKU_hethong'[SKUs])`, 'SKU niêm yết');
+  const asOfRows = await optional(`EVALUATE ROW("d", MAX('Hóa đơn'[Ngày chứng từ]))`, 'công nợ');
   const debtAsOf = asOfRows && asOfRows[0] && asOfRows[0]['[d]'] ? String(asOfRows[0]['[d]']).slice(0, 10) : null;
-  const debtRows = debtAsOf ? await optional(`EVALUATE SUMMARIZE(FILTER('Hóa đơn', 'Hóa đơn'[Du_No_FIFO] > 0), 'Hóa đơn'[Mã đối tượng], "no", SUM('Hóa đơn'[Du_No_FIFO]), "age", MAX('Hóa đơn'[Tuoi_No_FIFO]), "due", MIN('Hóa đơn'[Payment deadline]))`) : null;
-  const overdueRows = debtAsOf ? await optional(`EVALUATE SUMMARIZE(FILTER('Hóa đơn', 'Hóa đơn'[Du_No_FIFO] > 0 && 'Hóa đơn'[Payment deadline] < ${dateLit(toDay(debtAsOf))}), 'Hóa đơn'[Mã đối tượng], "qh", SUM('Hóa đơn'[Du_No_FIFO]))`) : null;
+  const debtRows = debtAsOf ? await optional(`EVALUATE SUMMARIZE(FILTER('Hóa đơn', 'Hóa đơn'[Du_No_FIFO] > 0), 'Hóa đơn'[Mã đối tượng], "no", SUM('Hóa đơn'[Du_No_FIFO]), "age", MAX('Hóa đơn'[Tuoi_No_FIFO]), "due", MIN('Hóa đơn'[Payment deadline]))`, 'công nợ') : null;
+  const overdueRows = debtAsOf ? await optional(`EVALUATE SUMMARIZE(FILTER('Hóa đơn', 'Hóa đơn'[Du_No_FIFO] > 0 && 'Hóa đơn'[Payment deadline] < ${dateLit(toDay(debtAsOf))}), 'Hóa đơn'[Mã đối tượng], "qh", SUM('Hóa đơn'[Du_No_FIFO]))`, 'công nợ') : null;
 
   // ── doanh thu theo tháng + sale chiếm doanh thu lớn nhất ở mỗi điểm
   const monthly = new Map();            // key store|ym|rep
@@ -103,8 +130,7 @@ async function syncSalesAndSku(db) {
     const code = r['sale[Mã đối tượng]'];
     const y = r['sale[Năm]'], m = r['sale[Tháng]'];
     if (!code || !y || !m) continue;
-    let rep = cleanCode(r['sale[EE_code]']);
-    if (rep && !reps.has(rep)) rep = '';
+    const rep = repCode(r['sale[EE_code]']);
     const k = ym(y, m);
     const dt = num(r['[dt]']);
     const key = `${code}|${k}|${rep}`;
@@ -123,16 +149,24 @@ async function syncSalesAndSku(db) {
   const dms = new Map();   // ces → { bh, tb }
   for (const r of dmsRows || []) {
     const ces = r['[ces]']; if (!ces) continue;
-    const bh = cleanCode(r['[bh]']), tb = cleanCode(r['[tb]']);
-    dms.set(ces, { bh: reps.has(bh) ? bh : '', tb: reps.has(tb) ? tb : '' });
+    dms.set(ces, { bh: repCode(r['[bh]']), tb: repCode(r['[tb]']) });
+  }
+  // sale được giao chỉ tiêu ở từng điểm: lấy tháng gần nhất không vượt quá tháng này
+  const nowYm = fmtDay(now).slice(0, 7), kpiOwner = new Map();
+  for (const r of targetRows) {
+    const k = String(r.month || '').slice(0, 7), rep = repCode(r.ee);
+    if (!r.store || !k || k > nowYm) continue;   // rep rỗng = BI ghi rõ chưa giao ai → giữ nguyên "chưa gán", để doanh thu và chỉ tiêu cùng một chỗ
+    const cur = kpiOwner.get(r.store); if (!cur || k > cur.k) kpiOwner.set(r.store, { k, rep });
   }
 
   // ── ghi DB (xóa rồi ghi lại toàn bộ cho nhất quán)
-  const activeStores = new Set((await db.all('SELECT store_code FROM bi_stores')).map(r => r.store_code));
+  const prev = new Map((await db.all('SELECT store_code, owner_rep, owner_source, merch_rep, dms_rep FROM bi_stores')).map(r => [r.store_code, r]));
+  const activeStores = new Set(prev.keys());
   const manual = new Map((await db.all('SELECT store_code, rep FROM bi_store_assign')).map(r => [r.store_code, r.rep]));
 
+  const eeOf = new Map([...alias].map(([ee, c]) => [c, ee]));
   await db.run('DELETE FROM bi_reps');
-  await bulk(db, 'INSERT INTO bi_reps (code, name) VALUES (?,?)', [...reps].map(([c, n]) => [c, n]));
+  await bulk(db, 'INSERT INTO bi_reps (code, name, ee) VALUES (?,?,?)', [...reps].map(([c, n]) => [c, n, eeOf.get(c) || null]));
 
   const monthArgs = [];
   for (const [key, v] of monthly) {
@@ -143,35 +177,43 @@ async function syncSalesAndSku(db) {
   await bulk(db, 'INSERT INTO bi_store_month (store_code, ym, rep, revenue) VALUES (?,?,?,?)', monthArgs);
 
   const ownerArgs = [];
-  const src = { manual: 0, dms: 0, sales: 0, none: 0 };
+  const src = { manual: 0, kpi: 0, dms: 0, sales: 0, none: 0 };
   let dmsAgree = 0, dmsCompared = 0;
   for (const code of activeStores) {
     const inferred = topRep(repRev6.get(code)) || topRep(repRev12.get(code)) || null;
-    const d = dms.get(code);
+    const d = dms.get(code), ko = kpiOwner.get(code), old = prev.get(code);
+    // nguồn đã gán sale lần trước nay không đọc được → giữ sale cũ
+    const keep = old.owner_rep && reps.has(old.owner_rep) && ((old.owner_source === 'kpi' && !kpiStore) || (old.owner_source === 'dms' && !dmsRows));
+    const keepNone = syncedBefore && !kpiStore && !old.owner_rep;   // lần trước BI ghi chưa giao ai → không tự đoán lại
     let owner = null, source = null;
     if (manual.has(code) && reps.has(manual.get(code))) { owner = manual.get(code); source = 'manual'; }
+    else if (keep) { owner = old.owner_rep; source = old.owner_source; }
+    else if (keepNone) { /* giữ chưa gán */ }
+    else if (ko) { owner = ko.rep || null; source = ko.rep ? 'kpi' : null; }
     else if (d && d.bh) { owner = d.bh; source = 'dms'; }
     else if (inferred) { owner = inferred; source = 'sales'; }
     if (d && d.bh && inferred) { dmsCompared++; if (d.bh === inferred) dmsAgree++; }
     src[source || 'none']++;
-    ownerArgs.push([owner, source, d && d.tb ? d.tb : null, d && d.bh ? d.bh : null, code]);
+    ownerArgs.push([owner, source, dmsRows ? (d && d.tb) || null : old.merch_rep, keep ? old.dms_rep : ko ? ko.rep || null : (d && d.bh ? d.bh : null), code]);
   }
   await bulk(db, 'UPDATE bi_stores SET owner_rep = ?, owner_source = ?, merch_rep = ?, dms_rep = ? WHERE store_code = ?', ownerArgs);
 
   // ── chỉ tiêu
-  await db.run('DELETE FROM bi_sale_targets_sys');
-  await db.run('DELETE FROM bi_sale_targets');
-  const tSys = new Map(), tRep = new Map();
-  for (const r of targetRows || []) {
-    const t = r["KPI_Doanhso[KPI_Month]"]; if (!t) continue;
-    const code = cleanCode(r["KPI_Doanhso[EE_code]"]); const rep = reps.has(code) ? code : '';
-    const system = String(r["KPI_Doanhso[Hệ thống]"] || '').trim(); const k = String(t).slice(0, 7);
-    const v = num(r['[ct]']); if (!v) continue;
+  const tSys = new Map(), tRep = new Map(), tStore = new Map();
+  for (const r of targetRows) {
+    if (!r.month || !r.ct) continue;
+    const rep = repCode(r.ee), system = String(r.system || '').trim(), k = String(r.month).slice(0, 7), v = r.ct;
+    if (r.store) tStore.set(`${r.store}|${k}`, (tStore.get(`${r.store}|${k}`) || 0) + v);
     tSys.set(`${rep}|${system}|${k}`, (tSys.get(`${rep}|${system}|${k}`) || 0) + v);
     tRep.set(`${rep}|${k}`, (tRep.get(`${rep}|${k}`) || 0) + v);
   }
+  const newTargets = tRep.size > 0 && !missing.includes('chỉ tiêu theo hệ thống');   // đọc thiếu thì giữ nguyên bộ chỉ tiêu cũ, không ghi nửa vời
+  if (newTargets) {
+    for (const t of ['bi_sale_targets_sys', 'bi_sale_targets', 'bi_store_targets']) await db.run(`DELETE FROM ${t}`);
+  await bulk(db, 'INSERT INTO bi_store_targets (store_code, ym, target) VALUES (?,?,?)', [...tStore].map(([key, v]) => { const [code, k] = key.split('|'); return [code, k, Math.round(v)]; }));
   await bulk(db, 'INSERT INTO bi_sale_targets_sys (rep, system, ym, target) VALUES (?,?,?,?)', [...tSys].map(([key, v]) => { const [rep, system, k] = key.split('|'); return [rep, system, k, Math.round(v)]; }));
   await bulk(db, 'INSERT INTO bi_sale_targets (rep, ym, target) VALUES (?,?,?)', [...tRep].map(([key, v]) => { const [rep, k] = key.split('|'); return [rep, k, Math.round(v)]; }));
+  }
 
   // ── SKU
   const q90 = new Map(), p90 = new Map();
@@ -206,7 +248,7 @@ async function syncSalesAndSku(db) {
 
   // ── công nợ theo điểm bán
   let nDebt = 0;
-  if (debtRows) {
+  if (debtRows && overdueRows) {
     const qh = new Map((overdueRows || []).map(r => [r["Hóa đơn[Mã đối tượng]"], num(r['[qh]'])]));
     await db.run('DELETE FROM bi_store_debt');
     const args = [];
@@ -219,7 +261,7 @@ async function syncSalesAndSku(db) {
   }
   return {
     month_rows: monthArgs.length, stores: activeStores.size, sku_rows: skuArgs.length, reps: reps.size,
-    owners: src.manual + src.dms + src.sales, owner_sources: src, dms_agree: dmsAgree, dms_compared: dmsCompared,
+    missing, owners: src.manual + src.kpi + src.dms + src.sales, owner_sources: src, dms_agree: dmsAgree, dms_compared: dmsCompared,
     targets: tRep.size, listing: listingRows ? listingRows.length : 0, debt_stores: nDebt,
   };
 }
@@ -303,14 +345,36 @@ async function skuCountsByStore(db) {
   return map;
 }
 
-/** Gợi ý SKU cho việc nhắc đơn: vài SKU chậm nhiều doanh thu nhất + vài SKU niêm yết còn thiếu. */
-async function skuHints(db, store) {
+/** Gợi ý SKU cho nhiều điểm bán cùng lúc (4 truy vấn, không truy vấn từng điểm). stores: [{store_code, chain}] → Map(code → {slow, missing}). */
+async function skuHintsBulk(db, stores) {
+  await ensureTables(db);
+  const out = new Map();
+  if (!stores.length) return out;
   const now = todayMs();
-  const rows = await db.all(`SELECT s.*, n.name FROM bi_store_sku s LEFT JOIN bi_sku_names n ON n.sku = s.sku WHERE s.store_code = ?`, [store.store_code]);
-  const flagged = rows.map(r => ({ ...r, ...skuFlag(r, now) }));
-  const slow = flagged.filter(s => s.flag === 'cham').sort((a, b) => b.rev_12m - a.rev_12m).slice(0, 3).map(s => ({ sku: s.sku, name: s.name || s.sku, days_since: s.days_since }));
-  const { gaps } = await missingSkus(db, store, new Set(rows.map(r => r.sku)));
-  return { slow, missing: gaps.slice(0, 3).map(g => ({ sku: g.sku, name: g.name, penetration: g.penetration })) };
+  const rows = await db.all('SELECT s.*, b.chain FROM bi_store_sku s JOIN bi_stores b ON b.store_code = s.store_code');
+  const names = new Map((await db.all('SELECT sku, name FROM bi_sku_names')).map(r => [r.sku, r.name]));
+  const totals = new Map((await db.all('SELECT chain, COUNT(*) AS c FROM bi_stores GROUP BY chain')).map(r => [r.chain, r.c]));
+  const listed = new Map();
+  for (const l of await db.all('SELECT chain, sku FROM bi_chain_listing')) { if (!listed.has(l.chain)) listed.set(l.chain, []); listed.get(l.chain).push(l.sku); }
+  const byStore = new Map(), pen = new Map();
+  for (const r of rows) {
+    if (!byStore.has(r.store_code)) byStore.set(r.store_code, []);
+    byStore.get(r.store_code).push(r);
+    if (!pen.has(r.chain)) pen.set(r.chain, new Map());
+    const p = pen.get(r.chain).get(r.sku) || { n: 0, rev: 0 };
+    p.n++; p.rev += r.rev_12m; pen.get(r.chain).set(r.sku, p);
+  }
+  for (const s of stores) {
+    const own = byStore.get(s.store_code) || [], have = new Set(own.map(r => r.sku));
+    const slow = own.map(r => ({ ...r, ...skuFlag(r, now) })).filter(r => r.flag === 'cham').sort((a, b) => b.rev_12m - a.rev_12m).slice(0, 3)
+      .map(r => ({ sku: r.sku, name: names.get(r.sku) || r.sku, days_since: r.days_since }));
+    const cp = pen.get(s.chain) || new Map(), total = totals.get(s.chain) || 1;
+    const cand = listed.get(s.chain) || [...cp].filter(([, p]) => p.n >= GAP_MIN_STORES && p.n / total >= GAP_MIN_PENETRATION).map(([sku]) => sku);
+    const missing = cand.filter(k => !have.has(k)).map(k => { const p = cp.get(k); return { sku: k, name: names.get(k) || k, penetration: p ? Math.round(p.n / total * 100) : 0, w: p ? p.rev / total : 0 }; })
+      .sort((a, b) => b.w - a.w).slice(0, 3).map(({ w, ...g }) => g);
+    out.set(s.store_code, { slow, missing });
+  }
+  return out;
 }
 
 /** SKU của một nhóm chuỗi: độ phủ, SKU chậm theo số điểm bán. */
@@ -452,6 +516,6 @@ async function saleStores(db, rep, month) {
 }
 
 module.exports = {
-  ensureTables, syncSalesAndSku, storeSkus, skuCountsByStore, skuHints, chainSkus, saleKpi, saleStores,
+  ensureTables, syncSalesAndSku, storeSkus, skuCountsByStore, skuHintsBulk, chainSkus, saleKpi, saleStores,
   repsMap, debtByStore, setStoreOwner, repOfUser, matchRepByName, skuFlag, FLAG_LABEL, norm, SKU_ACTIVE_DAYS,
 };

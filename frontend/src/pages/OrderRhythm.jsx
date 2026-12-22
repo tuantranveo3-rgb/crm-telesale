@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { biApi } from '../api';
@@ -23,6 +24,7 @@ export default function OrderRhythm() {
   const [skuStore, setSkuStore] = useState(null);
 
   const { data: st } = useQuery({ queryKey: ['bi-status'], queryFn: biApi.status, refetchInterval: (query) => (query.state.data?.running ? 3000 : false) });
+  const { data: rem } = useQuery({ queryKey: ['bi-tasks-summary'], queryFn: biApi.tasksSummary, retry: false });
   const { data: channels } = useQuery({ queryKey: ['bi-channels'], queryFn: biApi.channels });
   const { data, isLoading } = useQuery({
     queryKey: ['bi-stores', channel, q, rep],
@@ -44,7 +46,7 @@ export default function OrderRhythm() {
 
   const handleAssign = async (s, value) => {
     try { await biApi.setStoreOwner(s.store_code, value || null); toast.success(value ? 'Đã gán sale phụ trách' : 'Đã trả về dữ liệu BI'); qc.invalidateQueries({ queryKey: ['bi-stores'] }); qc.invalidateQueries({ queryKey: ['bi-sales-kpi'] }); }
-    catch (e) { toast.error(e.response?.data?.message || 'Không lưu được'); }
+    catch (e) { toast.error(e.message || 'Không lưu được'); }
   };
 
   const handleGenerate = async () => {
@@ -100,6 +102,21 @@ export default function OrderRhythm() {
       )}
       {st?.last_sync?.status === 'error' && (
         <div className="card border-red-300 bg-red-50 text-sm text-red-700">Lần đồng bộ gần nhất bị lỗi: {st.last_sync.message}</div>
+      )}
+
+      {rem && (rem.open > 0 || rem.pending > 0) && (
+        <div className="card border-red-200 bg-red-50 flex items-center justify-between gap-3 flex-wrap">
+          <div className="text-sm text-red-800">
+            🔔 <strong>Cảnh báo nhắc đơn:</strong>{' '}
+            {rem.open > 0 && <>{rem.open} điểm bán đang cần gọi nhắc{rem.callback_due ? ` (${rem.callback_due} đến hẹn gọi lại)` : ''}{rem.no_phone ? `, ${rem.no_phone} chưa có SĐT` : ''}. </>}
+            {rem.pending > 0 && <>{rem.pending} điểm Đến hạn/Trễ đơn chưa có việc nhắc. </>}
+          </div>
+          <Link to="/reminders" className="btn-primary btn-sm">Mở trang Nhắc đơn →</Link>
+        </div>
+      )}
+
+      {lastOk?.message?.includes('Cảnh báo') && (
+        <div className="card border-amber-300 bg-amber-50 text-sm text-amber-800">{lastOk.message.slice(lastOk.message.indexOf('Cảnh báo'))}</div>
       )}
 
       {/* Thẻ tóm tắt theo trạng thái — bấm để lọc */}

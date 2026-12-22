@@ -72,7 +72,7 @@ export default function SaleKpi() {
 
   const link = async (userId, rep) => {
     try { await biApi.setUserRep(userId, rep || null); toast.success('Đã lưu'); qc.invalidateQueries({ queryKey: ['bi-sales-kpi'] }); }
-    catch (e) { toast.error(e.response?.data?.message || 'Không lưu được'); }
+    catch (e) { toast.error(e.message || 'Không lưu được'); }
   };
 
   return (
@@ -81,7 +81,7 @@ export default function SaleKpi() {
         <div>
           <h1 className="text-xl font-bold">🎯 KPI Sale — doanh thu MT</h1>
           <p className="text-xs text-gray-500 mt-1">
-            Doanh thu từ BI mảng sale, tính cho <strong>sale phụ trách điểm bán</strong>: lấy từ bảng điểm bán DMS của BI, Admin/Manager có thể gán lại tay ở trang Nhịp đặt đơn. Toàn bộ doanh thu của điểm bán được ghi cho sale phụ trách điểm đó.
+            Doanh thu từ BI mảng sale, tính cho <strong>sale phụ trách điểm bán</strong>: lấy từ bảng chỉ tiêu theo điểm bán và DMS của BI, Admin/Manager có thể gán lại tay ở trang Nhịp đặt đơn. Toàn bộ doanh thu của điểm bán được ghi cho sale phụ trách điểm đó.
           </p>
         </div>
         {data && (

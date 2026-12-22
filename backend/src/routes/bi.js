@@ -5,6 +5,7 @@ const { isConfigured, getConfig } = require('../services/powerbi');
 const bi = require('../services/biSync');
 const biSales = require('../services/biSales');
 const biLoop = require('../services/biLoop');
+const biInsights = require('../services/biInsights');
 
 const router = express.Router();
 const FU_PREFIX = '[BI nhắc đơn]';
@@ -306,7 +307,29 @@ router.get('/tasks', authenticate, async (req, res) => {
     const db = await prep();
     const scope = await scopeRep(db, req);
     const data = await biLoop.listTasks(db, { ...scope, status: req.query.status || 'open', q: req.query.q || null });
-    res.json({ data, results: biLoop.RESULTS, mine: scope.rep && scope.rep !== '__nobody__' ? scope.rep : null });
+    res.json({ data, results: biLoop.RESULTS, mine: scope.rep && scope.rep !== '__nobody__' ? scope.rep : null, quota: biLoop.DAILY_QUOTA });
+  } catch (err) { fail(res, err); }
+});
+// Nhận định: Sale/Telesale chỉ thấy điểm bán của mình; tài khoản chưa liên kết sale BI thì không có dữ liệu.
+router.get('/insights', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    let rep = null;
+    if (canManage(req.user)) rep = req.query.rep ? String(req.query.rep) : null;
+    else { rep = await repOfUser(db, req.user); if (!rep) return res.json({ unlinked: true, insights: [], kpi: [] }); }
+    res.json(await biInsights.build(db, { rep }));
+  } catch (err) { fail(res, err); }
+});
+router.post('/tasks/care', authenticate, authorize('Admin', 'Manager'), async (req, res) => {
+  try { const db = await prep(); res.status(201).json(await biLoop.createCareTasks(db, Array.isArray(req.body?.codes) ? req.body.codes : [], req.body?.reason)); }
+  catch (err) { fail(res, err); }
+});
+router.get('/tasks/summary', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    const scope = await scopeRep(db, req);
+    if (scope.rep === '__nobody__') return res.json({ open: 0, fresh: 0, callback_due: 0, no_phone: 0 });
+    res.json(await biLoop.summary(db, { ...scope, withPending: canManage(req.user) && !scope.rep && !scope.onlyUnassigned }));
   } catch (err) { fail(res, err); }
 });
 router.post('/tasks/generate', authenticate, authorize('Admin', 'Manager'), async (req, res) => {
