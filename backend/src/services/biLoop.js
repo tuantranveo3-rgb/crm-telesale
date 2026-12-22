@@ -147,7 +147,7 @@ async function generate(db, { dry = false, includeStopped = false } = {}) {
     const d = delivery.get(s.store_code);
     return [s.store_code, s.owner_rep || null, today(), 'Mới', reasonOf(s, debts.get(s.store_code), d ? { late: (d.late_carrier || 0) + (d.late_internal || 0) } : null), s.days_overdue || 0, s.last_order ? String(s.last_order).slice(0, 10) : null];
   });
-  if (!dry) await bulk(db, 'INSERT INTO bi_reminders (store_code, rep, created_date, status, reason, days_overdue, last_order_at_create) VALUES (?,?,?,?,?,?,?)', rows);
+  if (!dry) await bulk(db, 'INSERT INTO bi_reminders (store_code, rep, created_date, status, reason, days_overdue, last_order_at_create) VALUES (?,?,?,?,?,?,?)', rows, { repeatable: false });
   return { dry, candidates: stores.length, created: rows.length, already_open: stores.length - rows.length, no_owner: rows.filter(r => !r[1]).length };
 }
 
@@ -301,7 +301,7 @@ async function createCareTasks(db, codes, reason) {
   const stores = await db.all(`SELECT store_code, owner_rep, last_order FROM bi_stores WHERE store_code IN (${ph})`, want);
   const busy = new Set((await db.all(`SELECT store_code FROM bi_reminders WHERE status IN ('Mới','Đã liên hệ') AND store_code IN (${ph})`, want)).map(r => r.store_code));
   const rows = stores.filter(s => !busy.has(s.store_code)).map(s => [s.store_code, s.owner_rep || null, today(), 'Mới', String(reason || 'Cần chăm sóc').slice(0, 300), 0, s.last_order ? String(s.last_order).slice(0, 10) : null, 'cham_soc']);
-  await bulk(db, 'INSERT INTO bi_reminders (store_code, rep, created_date, status, reason, days_overdue, last_order_at_create, kind) VALUES (?,?,?,?,?,?,?,?)', rows);
+  await bulk(db, 'INSERT INTO bi_reminders (store_code, rep, created_date, status, reason, days_overdue, last_order_at_create, kind) VALUES (?,?,?,?,?,?,?,?)', rows, { repeatable: false });
   return { created: rows.length, already_open: busy.size, no_owner: rows.filter(r => !r[1]).length };
 }
 

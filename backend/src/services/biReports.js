@@ -91,17 +91,17 @@ async function syncFacts(db) {
   for (const [k, rows] of months) {
     const hash = crypto.createHash('sha1').update(JSON.stringify(rows)).digest('hex');
     if (old.get(k) === hash) continue;
-    await db.batch([...replaceStmts('bi_fact', ['ym', 'store_code', 'sku', 'qty', 'revenue'], rows.map(r => [k, ...r]), ['DELETE FROM bi_fact WHERE ym = ?', [k]]), metaStmt('h:' + k, hash)]);
+    await db.batch([...replaceStmts('bi_fact', ['ym', 'store_code', 'sku', 'qty', 'revenue'], rows.map(r => [k, ...r]), ['DELETE FROM bi_fact WHERE ym = ?', [k]]), metaStmt('h:' + k, hash)], { repeatable: true });
     changed++;
   }
   const gone = [...old.keys()].filter(k => !months.has(k));
-  if (gone.length) await db.batch(gone.flatMap(k => [['DELETE FROM bi_fact WHERE ym = ?', [k]], ['DELETE FROM bi_report_meta WHERE k = ?', ['h:' + k]]]));
+  if (gone.length) await db.batch(gone.flatMap(k => [['DELETE FROM bi_fact WHERE ym = ?', [k]], ['DELETE FROM bi_report_meta WHERE k = ?', ['h:' + k]]]), { repeatable: true });
   await db.batch([
     ...replaceStmts('bi_fact_cut', ['store_code', 'sku', 'qty', 'revenue'], cut, ['DELETE FROM bi_fact_cut', []]),
     ...replaceStmts('bi_fact_stores', ['store_code', 'name', 'chain'], stores.filter(r => r['sale[Mã đối tượng]']).map(r => [r['sale[Mã đối tượng]'], r['[ten]'], r['[kenh]']]), ['DELETE FROM bi_fact_stores', []]),
     ...replaceStmts('bi_fact_skus', ['sku', 'name', 'grp'], skus.filter(r => String(r['sale[SKU]'] || '').trim()).map(r => [String(r['sale[SKU]']).trim(), r['[ten]'], r['[nhom]'] || null]), ['DELETE FROM bi_fact_skus', []]),
     metaStmt('as_of', asOf), metaStmt('partial', partial ? '1' : ''),
-  ]);
+  ], { repeatable: true });
   return { months: months.size, changed, rows: [...months.values()].reduce((s, r) => s + r.length, 0) };
 }
 
@@ -117,7 +117,7 @@ async function syncInvoices(db) {
     ...replaceStmts('bi_invoices', ['store_code', 'store_name', 'chain', 'invoice_no', 'po', 'inv_date', 'due_date', 'amount', 'remaining', 'age'],
       rows.map(r => [r['[code]'], r['[ten]'], r['[kenh]'], r['[so]'], r['[po]'], d(r['[ngay]']), d(r['[han]']), Math.round(num(r['[tien]'])), Math.round(num(r['[con]'])), num(r['[tuoi]'])]), ['DELETE FROM bi_invoices', []]),
     metaStmt('debt_as_of', asOf),
-  ]);
+  ], { repeatable: true });
   return rows.length;
 }
 

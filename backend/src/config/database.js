@@ -1,4 +1,5 @@
 const path = require('path');
+const { withRetry } = require('../services/netRetry');
 
 const TURSO_URL = process.env.TURSO_DATABASE_URL;
 const TURSO_TOKEN = process.env.TURSO_AUTH_TOKEN;
@@ -12,28 +13,33 @@ function rowToObject(columns, row) {
   return obj;
 }
 
+// Đọc, xóa, sửa, tạo bảng: chạy lại cho cùng kết quả. INSERT thường thì không, tránh ghi trùng.
+const REPEATABLE = /^\s*(SELECT|WITH|DELETE|UPDATE|CREATE)\b/i;
+const turso = (fn, repeatable) => withRetry(fn, { where: 'cơ sở dữ liệu Turso', repeatable });
+
 function createLibsqlAdapter(client) {
   return {
     async get(sql, params = []) {
-      const result = await client.execute({ sql, args: params });
+      const result = await turso(() => client.execute({ sql, args: params }), REPEATABLE.test(sql));
       if (!result.rows || result.rows.length === 0) return undefined;
       return rowToObject(result.columns, result.rows[0]);
     },
     async all(sql, params = []) {
-      const result = await client.execute({ sql, args: params });
+      const result = await turso(() => client.execute({ sql, args: params }), REPEATABLE.test(sql));
       return (result.rows || []).map(row => rowToObject(result.columns, row));
     },
     async run(sql, params = []) {
-      const result = await client.execute({ sql, args: params });
+      const result = await turso(() => client.execute({ sql, args: params }), REPEATABLE.test(sql));
       return {
         lastID: result.lastInsertRowid != null ? Number(result.lastInsertRowid) : undefined,
         changes: result.rowsAffected || 0,
       };
     },
     // Chạy nhiều lệnh ghi trong một giao dịch, một lần gọi mạng. statements: [[sql, args], ...]
-    async batch(statements) {
+    // repeatable: cả lô chạy lại được khi đứt mạng (đè/xóa rồi ghi, hoặc bảng có khóa chính chặn ghi trùng).
+    async batch(statements, { repeatable = false } = {}) {
       if (!statements.length) return;
-      await client.batch(statements.map(([sql, args]) => ({ sql, args: args || [] })), 'write');
+      await turso(() => client.batch(statements.map(([sql, args]) => ({ sql, args: args || [] })), 'write'), repeatable);
     },
     async exec(sql) {
       const statements = sql
@@ -80,4 +86,4 @@ async function getDb() {
   return dbInstance;
 }
 
-module.exports = { getDb };
+module.exports = { getDb, createLibsqlAdapter };
