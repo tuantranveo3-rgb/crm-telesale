@@ -7,11 +7,14 @@ import StoreContactsModal from '../components/StoreContactsModal';
 import { formatDate, formatShortMoney } from '../utils/constants';
 
 const TABS = [
-  { key: 'open', label: 'Cần gọi' },
+  { key: 'today', label: 'Hôm nay' },
+  { key: 'open', label: 'Tất cả việc đang mở' },
   { key: 'Đã ra đơn', label: 'Đã ra đơn' },
   { key: 'Đã đóng', label: 'Đã đóng' },
-  { key: '', label: 'Tất cả' },
+  { key: 'all', label: 'Lịch sử' },
 ];
+const CLS_BADGE = { A: 'badge-red', B: 'badge-yellow', C: 'badge-gray' };
+const CLS_TIP = 'Hạng theo doanh thu 12 tháng: A = nhóm tạo 80% doanh thu, B = 15% kế tiếp, C = còn lại';
 const STATUS_BADGE = { 'Mới': 'badge-red', 'Đã liên hệ': 'badge-yellow', 'Đã ra đơn': 'badge-green', 'Đã đóng': 'badge-gray', 'Bỏ qua': 'badge-gray' };
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -26,7 +29,7 @@ function LogForm({ task, results, onDone }) {
     try {
       await biApi.logTask(task.id, { result, note, callback_date: result === 'goi_lai' ? callback : null });
       toast.success('Đã ghi kết quả'); onDone();
-    } catch (x) { toast.error(x.response?.data?.message || 'Không lưu được'); } finally { setBusy(false); }
+    } catch (x) { toast.error(x.message || 'Không lưu được'); } finally { setBusy(false); }
   };
   return (
     <form onSubmit={submit} className="mt-3 grid grid-cols-1 md:grid-cols-4 gap-2 bg-gray-50 rounded p-3">
@@ -80,7 +83,7 @@ function TaskCard({ t, results, onChanged, onContacts }) {
   const isOpen = t.status === 'Mới' || t.status === 'Đã liên hệ';
   const dismiss = async () => {
     if (!window.confirm('Bỏ qua việc nhắc này?')) return;
-    try { await biApi.dismissTask(t.id); onChanged(); } catch (x) { toast.error(x.response?.data?.message || 'Không lưu được'); }
+    try { await biApi.dismissTask(t.id); onChanged(); } catch (x) { toast.error(x.message || 'Không lưu được'); }
   };
   return (
     <div className="card p-4">
@@ -88,7 +91,9 @@ function TaskCard({ t, results, onChanged, onContacts }) {
         <div>
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-semibold">{t.store_name}</span>
+            <span className={CLS_BADGE[t.cls]} title={CLS_TIP}>Hạng {t.cls}</span>
             <span className="badge-teal">{t.chain}</span>
+            {t.kind === 'cham_soc' && <span className="badge-blue">Chăm sóc</span>}
             <span className={STATUS_BADGE[t.status] || 'badge-gray'}>{t.status}</span>
             {t.overdue_callback && <span className="badge-red">Đến hẹn gọi lại</span>}
           </div>
@@ -96,11 +101,14 @@ function TaskCard({ t, results, onChanged, onContacts }) {
             <span className="font-mono">{t.store_code}</span> · Sale: <strong>{t.rep_name || '(Chưa gán)'}</strong> · Nhắc từ {formatDate(t.created_date)}
           </div>
         </div>
-        <div className="text-right text-xs text-gray-500">DT 12T <strong className="text-sm text-gray-800">{formatShortMoney(t.revenue_12m)}</strong></div>
+        <div className="text-right text-xs text-gray-500" title="Đơn trung bình × số kỳ đặt đã lỡ (tối đa 3 kỳ)">
+          {t.kind !== 'cham_soc' && isOpen && <div>Có thể mất <strong className="text-base text-red-600">{formatShortMoney(t.at_risk)}</strong></div>}
+          <div>Đơn TB {formatShortMoney(t.avg_order)} · DT 12T {formatShortMoney(t.revenue_12m)}</div>
+        </div>
       </div>
 
       <p className="text-sm mt-2">{t.reason}</p>
-      {t.debt && t.debt.overdue > 0 && <p className="text-xs text-red-600 mt-1">⚠ Nợ quá hạn {formatShortMoney(t.debt.overdue)} (tổng nợ {formatShortMoney(t.debt.total)}) — lưu ý khi nhắc đặt đơn.</p>}
+      {t.debt && t.debt.overdue > 0 && <p className="text-xs text-red-600 mt-1">⚠ Nợ quá hạn {formatShortMoney(t.debt.overdue)} (tổng nợ {formatShortMoney(t.debt.total)}){t.debt_first ? ' — lớn hơn một đơn trung bình, nên hỏi kế toán về công nợ trước khi chốt đơn.' : '.'}</p>}
       {t.hints && (t.hints.slow.length > 0 || t.hints.missing.length > 0) && (
         <div className="text-xs text-gray-600 mt-2 space-y-0.5">
           {t.hints.slow.length > 0 && <div>🐢 SKU chậm: {t.hints.slow.map(s => `${s.sku} (${s.days_since} ngày)`).join(', ')}</div>}
@@ -149,9 +157,10 @@ function LoopStats() {
         <div><div className="text-xs text-gray-500">Việc nhắc</div><div className="text-xl font-semibold">{T.total}</div></div>
         <div><div className="text-xs text-gray-500">Đã gọi</div><div className="text-xl font-semibold">{T.contacted}</div></div>
         <div><div className="text-xs text-gray-500">Ra đơn</div><div className="text-xl font-semibold text-green-700">{T.ordered}</div></div>
-        <div><div className="text-xs text-gray-500">Tỷ lệ ra đơn</div><div className="text-xl font-semibold">{T.order_rate}%</div></div>
-        <div><div className="text-xs text-gray-500">Ngày TB tới đơn</div><div className="text-xl font-semibold">{T.avg_days_to_order ?? '—'}</div></div>
+        <div><div className="text-xs text-gray-500">Ra đơn khi có gọi</div><div className="text-xl font-semibold">{T.contacted >= 30 ? `${T.rate_contacted}%` : '—'}</div></div>
+        <div><div className="text-xs text-gray-500">Ra đơn khi không gọi</div><div className="text-xl font-semibold">{T.rate_not_contacted != null ? `${T.rate_not_contacted}%` : '—'}</div></div>
       </div>
+      <p className="text-xs text-gray-500 mb-3">{T.contacted < 30 ? `Mới có ${T.contacted} việc được gọi, cần ít nhất 30 để so sánh có ý nghĩa.` : 'Chênh lệch giữa hai tỷ lệ cho biết việc gọi có tác dụng hay không. Sale thường gọi điểm lớn trước, nên hai nhóm không hoàn toàn giống nhau.'}</p>
       <div className="table-container">
         <table className="table">
           <thead><tr><th>Sale</th><th className="text-right">Việc nhắc</th><th className="text-right">Còn mở</th><th className="text-right">Đã gọi</th><th className="text-right">Ra đơn</th><th className="text-right">Tỷ lệ</th></tr></thead>
@@ -169,7 +178,7 @@ function LoopStats() {
 export default function Reminders() {
   const { canManage } = useAuth();
   const qc = useQueryClient();
-  const [tab, setTab] = useState('open');
+  const [tab, setTab] = useState('today');
   const [rep, setRep] = useState('');
   const [q, setQ] = useState('');
   const [contactTask, setContactTask] = useState(null);
@@ -190,7 +199,7 @@ export default function Reminders() {
       if (!window.confirm(msg)) return;
       const r = await biApi.generateTasks(false);
       toast.success(`Đã tạo ${r.created} việc nhắc đơn`); refresh();
-    } catch (x) { toast.error(x.response?.data?.message || 'Lỗi'); } finally { setGenerating(false); }
+    } catch (x) { toast.error(x.message || 'Lỗi'); } finally { setGenerating(false); }
   };
 
   const callbackDue = tasks.filter(t => t.overdue_callback).length;
@@ -206,8 +215,6 @@ export default function Reminders() {
         {canManage && <button onClick={generate} disabled={generating} className="btn-primary btn-sm">{generating ? 'Đang xử lý...' : '🔔 Sinh việc nhắc đơn'}</button>}
       </div>
 
-      {canManage && <LoopStats />}
-
       <div className="card">
         <div className="flex flex-wrap gap-2 items-center">
           {TABS.map(t => <button key={t.key} onClick={() => setTab(t.key)} className={`btn-sm ${tab === t.key ? 'btn-primary' : 'btn-secondary'}`}>{t.label}</button>)}
@@ -219,19 +226,22 @@ export default function Reminders() {
             </select>
           )}
           <input className="input w-auto" placeholder="Tìm điểm bán..." value={q} onChange={e => setQ(e.target.value)} />
-          <span className="text-xs text-gray-500 ml-auto">{tasks.length} việc{callbackDue ? ` · ${callbackDue} đến hẹn gọi lại` : ''}{tab === 'open' && noPhone ? ` · ${noPhone} chưa có SĐT` : ''}</span>
+          <span className="text-xs text-gray-500 ml-auto">{tasks.length} việc{callbackDue ? ` · ${callbackDue} đến hẹn gọi lại` : ''}{(tab === 'open' || tab === 'today') && noPhone ? ` · ${noPhone} chưa có SĐT` : ''}</span>
         </div>
       </div>
 
+      {tab === 'today' && tasks.length > 0 && <p className="text-xs text-gray-500">Mỗi sale tối đa {data?.quota} việc một ngày. Đến hẹn gọi lại xếp trước, sau đó theo số tiền có thể mất.</p>}
+
       {isLoading ? <p className="text-sm text-gray-400">Đang tải...</p> : tasks.length === 0 ? (
         <div className="card p-8 text-center text-gray-400 text-sm">
-          {tab === 'open' ? (canManage ? 'Chưa có việc nhắc nào. Bấm "Sinh việc nhắc đơn" để tạo từ điểm bán đến hạn/trễ đơn.' : 'Hiện không có việc nhắc nào cho bạn. (Nếu bạn là sale, nhờ Admin liên kết tài khoản với sale trong BI ở trang KPI Sale.)') : 'Không có dữ liệu'}
+          {tab === 'today' && canManage ? 'Hôm nay không còn việc cần gọi. Bấm "Sinh việc nhắc đơn" để kiểm tra điểm bán mới đến hạn.' : tab === 'open' || tab === 'today' ? (canManage ? 'Chưa có việc nhắc nào. Bấm "Sinh việc nhắc đơn" để tạo từ điểm bán đến hạn/trễ đơn.' : 'Hiện không có việc nhắc nào cho bạn. (Nếu bạn là sale, nhờ Admin liên kết tài khoản với sale trong BI ở trang KPI Sale.)') : 'Không có dữ liệu'}
         </div>
       ) : (
         <div className="space-y-3">
           {tasks.map(t => <TaskCard key={t.id} t={t} results={results} onChanged={refresh} onContacts={setContactTask} />)}
         </div>
       )}
+      {canManage && <LoopStats />}
       {contactTask && <StoreContactsModal store={{ store_code: contactTask.store_code, store_name: contactTask.store_name }} onClose={() => { setContactTask(null); refresh(); }} />}
     </div>
   );

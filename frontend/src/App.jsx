@@ -15,6 +15,7 @@ import Settings from './pages/Settings';
 import OrderRhythm from './pages/OrderRhythm';
 import SaleKpi from './pages/SaleKpi';
 import Reminders from './pages/Reminders';
+import Insights from './pages/Insights';
 
 function ProtectedRoute({ children, adminOnly }) {
   const { user, loading, isAdmin } = useAuth();
@@ -47,6 +48,7 @@ export default function App() {
           <Route path="/areas" element={<ProtectedRoute adminOnly><Areas /></ProtectedRoute>} />
           <Route path="/settings" element={<ProtectedRoute adminOnly><Settings /></ProtectedRoute>} />
           <Route path="/order-rhythm" element={<ProtectedRoute><OrderRhythm /></ProtectedRoute>} />
+          <Route path="/insights" element={<ProtectedRoute><Insights /></ProtectedRoute>} />
           <Route path="/reminders" element={<ProtectedRoute><Reminders /></ProtectedRoute>} />
           <Route path="/sale-kpi" element={<ProtectedRoute><SaleKpi /></ProtectedRoute>} />
           <Route path="/reports" element={<ProtectedRoute><Reports /></ProtectedRoute>} />

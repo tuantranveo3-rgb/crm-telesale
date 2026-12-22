@@ -41,7 +41,7 @@ function SkuCell({ k, onClick }) {
   return onClick ? <button type="button" onClick={onClick} className="hover:opacity-80 text-left">{body}</button> : body;
 }
 
-const SOURCE_LABEL = { manual: 'Gán tay', dms: 'Theo DMS (BI)', sales: 'Suy ra từ doanh thu' };
+const SOURCE_LABEL = { manual: 'Gán tay', kpi: 'Theo bảng chỉ tiêu (BI)', dms: 'Theo DMS (BI)', sales: 'Suy ra từ doanh thu' };
 
 function OwnerCell({ s, reps, onAssign }) {
   if (onAssign && reps) {

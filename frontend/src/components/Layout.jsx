@@ -6,6 +6,7 @@ import { followUpsApi, biApi } from '../api';
 
 const NAV_ITEMS = [
   { path: '/', icon: '📊', label: 'Dashboard' },
+  { path: '/insights', icon: '💡', label: 'Nhận định' },
   { path: '/customers', icon: '👥', label: 'Khách hàng' },
   { path: '/call-logs', icon: '📞', label: 'Cuộc gọi' },
   { path: '/follow-ups', icon: '🔔', label: 'Follow-up', badge: true },

@@ -46,7 +46,7 @@ export default function OrderRhythm() {
 
   const handleAssign = async (s, value) => {
     try { await biApi.setStoreOwner(s.store_code, value || null); toast.success(value ? 'Đã gán sale phụ trách' : 'Đã trả về dữ liệu BI'); qc.invalidateQueries({ queryKey: ['bi-stores'] }); qc.invalidateQueries({ queryKey: ['bi-sales-kpi'] }); }
-    catch (e) { toast.error(e.response?.data?.message || 'Không lưu được'); }
+    catch (e) { toast.error(e.message || 'Không lưu được'); }
   };
 
   const handleGenerate = async () => {
@@ -113,6 +113,10 @@ export default function OrderRhythm() {
           </div>
           <Link to="/reminders" className="btn-primary btn-sm">Mở trang Nhắc đơn →</Link>
         </div>
+      )}
+
+      {lastOk?.message?.includes('Cảnh báo') && (
+        <div className="card border-amber-300 bg-amber-50 text-sm text-amber-800">{lastOk.message.slice(lastOk.message.indexOf('Cảnh báo'))}</div>
       )}
 
       {/* Thẻ tóm tắt theo trạng thái — bấm để lọc */}
