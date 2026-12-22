@@ -1,4 +1,5 @@
 const express = require('express');
+const ExcelJS = require('exceljs');
 const { getDb } = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 const { isConfigured, getConfig } = require('../services/powerbi');
@@ -7,6 +8,7 @@ const biSales = require('../services/biSales');
 const biLoop = require('../services/biLoop');
 const biInsights = require('../services/biInsights');
 const biSkuOps = require('../services/biSkuOps');
+const biReports = require('../services/biReports');
 
 const router = express.Router();
 const FU_PREFIX = '[BI nhắc đơn]';
@@ -330,6 +332,45 @@ router.get('/sku-ops', authenticate, async (req, res) => {
     else { rep = await repOfUser(db, req.user); if (!rep) return res.json({ unlinked: true, risk: [], add: [], chain_wide: [] }); }
     const reps = canManage(req.user) ? [...await biSales.repsMap(db)].map(([code, name]) => ({ code, name })) : undefined;
     res.json({ ...await biSkuOps.list(db, { rep }), reps });
+  } catch (err) { fail(res, err); }
+});
+// Báo cáo BI. Sale/Telesale luôn bị giới hạn theo điểm bán của mình, dù gửi rep nào lên.
+async function reportQuery(db, req) {
+  const s = (k) => (typeof req.query[k] === 'string' && req.query[k] ? req.query[k] : null);
+  const rep = canManage(req.user) ? s('rep') : await repOfUser(db, req.user);
+  if (!rep && !canManage(req.user)) return null;
+  return { rep, month: s('month'), period: s('period'), group: s('group'), chain: s('chain'), store: s('store'), grp: s('grp') };
+}
+router.get('/reports/:type', authenticate, async (req, res) => {
+  try {
+    const { type } = req.params;
+    if (!['sales', 'frequency', 'debt', 'invoices'].includes(type)) return res.status(404).json({ message: 'Không có báo cáo này' });
+    const db = await prep();
+    const q = await reportQuery(db, req);
+    if (!q) return res.json({ unlinked: true, rows: [] });
+    const reps = canManage(req.user) ? [...await biSales.repsMap(db)].map(([code, name]) => ({ code, name })) : undefined;
+    res.json({ ...await biReports[type](db, q), reps });
+  } catch (err) { fail(res, err); }
+});
+router.get('/reports/:type/export', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    const q = await reportQuery(db, req);
+    if (!q) return res.status(403).json({ message: 'Tài khoản chưa liên kết với sale trong BI' });
+    const wb = new ExcelJS.Workbook();
+    for (const s of await biReports.sheets(db, req.params.type, q)) {
+      const ws = wb.addWorksheet(s.name, { views: [{ state: 'frozen', ySplit: 2 }] });
+      ws.addRow([s.note]).font = { italic: true, color: { argb: 'FF6B7280' } };
+      const head = ws.addRow(s.cols.map(c => c[0]));
+      head.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      head.eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D9488' } }; });
+      s.cols.forEach((c, i) => { ws.getColumn(i + 1).width = c[1]; if (c[2] === 'n') ws.getColumn(i + 1).numFmt = '#,##0'; });
+      ws.addRows(s.rows);
+      ws.autoFilter = { from: { row: 2, column: 1 }, to: { row: 2, column: s.cols.length } };
+    }
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename=bao_cao_bi.xlsx');
+    res.end(Buffer.from(await wb.xlsx.writeBuffer()));
   } catch (err) { fail(res, err); }
 });
 const offerBody = async (db, req) => {
