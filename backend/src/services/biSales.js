@@ -48,7 +48,9 @@ function ensureTables(db) {
       rep TEXT NOT NULL, ym TEXT NOT NULL, target REAL DEFAULT 0, PRIMARY KEY (rep, ym))`);
     await db.run(`CREATE TABLE IF NOT EXISTS bi_sale_targets_sys (
       rep TEXT NOT NULL, system TEXT NOT NULL, ym TEXT NOT NULL, target REAL DEFAULT 0, PRIMARY KEY (rep, system, ym))`);
-    await db.run(`CREATE TABLE IF NOT EXISTS bi_daily (day DATE PRIMARY KEY, revenue REAL DEFAULT 0)`);   // doanh thu MT theo ngày, để biết nhịp doanh thu trong tháng
+    await db.run(`CREATE TABLE IF NOT EXISTS bi_store_day (store_code TEXT NOT NULL, day DATE NOT NULL, revenue REAL DEFAULT 0, PRIMARY KEY (store_code, day))`);   // để biết phần doanh thu còn lại sau ngày X của các tháng trước
+    // n_270/rev_270: số ngày mua và doanh thu 270 ngày; skipped: số đơn liên tiếp gần nhất của điểm không có SKU này
+    for (const c of ['n_270', 'rev_270', 'skipped']) { try { await db.run(`ALTER TABLE bi_store_sku ADD COLUMN ${c} REAL DEFAULT 0`); } catch {} }
     await db.run(`CREATE TABLE IF NOT EXISTS bi_store_targets (store_code TEXT NOT NULL, ym TEXT NOT NULL, target REAL DEFAULT 0, PRIMARY KEY (store_code, ym))`);
     await db.run(`CREATE TABLE IF NOT EXISTS bi_reps (code TEXT PRIMARY KEY, name TEXT)`);
     await db.run(`CREATE TABLE IF NOT EXISTS bi_store_assign (store_code TEXT PRIMARY KEY, rep TEXT NOT NULL, set_by INTEGER, set_at DATETIME)`);
@@ -107,6 +109,8 @@ async function syncSalesAndSku(db) {
   const sku90 = check(await executeDax(`EVALUATE SUMMARIZE(${mt(now - 90 * DAY)}, sale[Mã đối tượng], sale[SKU], "qty", SUM(sale[Số lượng]), "rev", SUM(sale[Doanh thu]))`), 'SKU 90 ngày');
   const skuP90 = check(await executeDax(`EVALUATE SUMMARIZE(FILTER(sale, sale[CustomerGroup_2] = "3. MT" && sale[Ngày chứng từ] >= ${dateLit(now - 180 * DAY)} && sale[Ngày chứng từ] < ${dateLit(now - 90 * DAY)}), sale[Mã đối tượng], sale[SKU], "qty", SUM(sale[Số lượng]))`), 'SKU 90 ngày trước');
   const names = check(await executeDax(`EVALUATE SUMMARIZE(${mt(from12)}, sale[SKU], "ten", MAX(sale[Tên vật tư]), "nhom", MAX(sale[Nhóm SP 1]))`), 'Tên SKU');
+  const histRows = await optional(`EVALUATE SUMMARIZE(FILTER(${mt(now - 270 * DAY)}, sale[Doanh thu] > 0), sale[Mã đối tượng], sale[SKU], sale[Ngày chứng từ], "r", SUM(sale[Doanh thu]))`, 'lịch sử mua từng SKU');
+  if (histRows) check(histRows, 'Lịch sử mua từng SKU');
   // 4) Nguồn phụ
   const dmsRows = await optional(`EVALUATE SELECTCOLUMNS(FILTER('dm_diem ban_DMS', NOT ISBLANK('dm_diem ban_DMS'[CES_id])), "ces", 'dm_diem ban_DMS'[CES_id], "bh", 'dm_diem ban_DMS'[Sale_bh], "tb", 'dm_diem ban_DMS'[Sale_tb])`, 'sale theo DMS');
   // Chỉ tiêu: theo điểm bán (RawKPI_Diemban) + theo hệ thống (RawKPI_Hethong, VD Hasaki); bản BI cũ dùng KPI_Doanhso
@@ -219,17 +223,25 @@ async function syncSalesAndSku(db) {
   const q90 = new Map(), p90 = new Map();
   for (const r of sku90) q90.set(`${r['sale[Mã đối tượng]']}|${r['sale[SKU]']}`, [num(r['[qty]']), num(r['[rev]'])]);
   for (const r of skuP90) p90.set(`${r['sale[Mã đối tượng]']}|${r['sale[SKU]']}`, num(r['[qty]']));
+  const hist = new Map(), storeDates = new Map();
+  for (const r of histRows || []) {
+    const code = r['sale[Mã đối tượng]'], key = `${code}|${r['sale[SKU]']}`, day = String(r['sale[Ngày chứng từ]']).slice(0, 10);
+    const h = hist.get(key) || { n: 0, rev: 0, last: '' }; h.n++; h.rev += num(r['[r]']); if (day > h.last) h.last = day; hist.set(key, h);
+    if (!storeDates.has(code)) storeDates.set(code, new Set()); storeDates.get(code).add(day);
+  }
+  if (!histRows) for (const r of await db.all('SELECT store_code, sku, n_270, rev_270, skipped FROM bi_store_sku')) hist.set(`${r.store_code}|${r.sku}`, { n: r.n_270, rev: r.rev_270, skipped: r.skipped });
+  const histOf = (code, key) => { const h = hist.get(key); if (!h) return [0, 0, 0]; let k = h.skipped; if (k === undefined) { k = 0; for (const d of storeDates.get(code)) if (d > h.last) k++; } return [h.n, Math.round(h.rev), k]; };
   const skuArgs = [];
   for (const r of skuAll) {
     const code = r['sale[Mã đối tượng]'], sku = r['sale[SKU]'];
     if (!code || !sku || !activeStores.has(code)) continue;
     const key = `${code}|${sku}`;
     const [q9, r9] = q90.get(key) || [0, 0];
-    skuArgs.push([code, sku, num(r['[qty]']), Math.round(num(r['[rev]'])), num(r['[nd]']), String(r['[d1]']).slice(0, 10), String(r['[d2]']).slice(0, 10), q9, Math.round(r9), p90.get(key) || 0]);
+    skuArgs.push([code, sku, num(r['[qty]']), Math.round(num(r['[rev]'])), num(r['[nd]']), String(r['[d1]']).slice(0, 10), String(r['[d2]']).slice(0, 10), q9, Math.round(r9), p90.get(key) || 0, ...histOf(code, key)]);
   }
   await db.run('DELETE FROM bi_store_sku');
-  await bulk(db, `INSERT INTO bi_store_sku (store_code, sku, qty_12m, rev_12m, n_dates, first_date, last_date, qty_90d, rev_90d, qty_p90d)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`, skuArgs);
+  await bulk(db, `INSERT INTO bi_store_sku (store_code, sku, qty_12m, rev_12m, n_dates, first_date, last_date, qty_90d, rev_90d, qty_p90d, n_270, rev_270, skipped)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, skuArgs);
   await db.run('DELETE FROM bi_sku_names');
   await bulk(db, 'INSERT OR REPLACE INTO bi_sku_names (sku, name, grp) VALUES (?,?,?)',
     names.filter(r => r['sale[SKU]']).map(r => [r['sale[SKU]'], r['[ten]'] || r['sale[SKU]'], r['[nhom]'] || null]));
@@ -343,38 +355,6 @@ async function skuCountsByStore(db) {
     else if (f !== 'it_mua') c.active++;
   }
   return map;
-}
-
-/** Gợi ý SKU cho nhiều điểm bán cùng lúc (4 truy vấn, không truy vấn từng điểm). stores: [{store_code, chain}] → Map(code → {slow, missing}). */
-async function skuHintsBulk(db, stores) {
-  await ensureTables(db);
-  const out = new Map();
-  if (!stores.length) return out;
-  const now = todayMs();
-  const rows = await db.all('SELECT s.*, b.chain FROM bi_store_sku s JOIN bi_stores b ON b.store_code = s.store_code');
-  const names = new Map((await db.all('SELECT sku, name FROM bi_sku_names')).map(r => [r.sku, r.name]));
-  const totals = new Map((await db.all('SELECT chain, COUNT(*) AS c FROM bi_stores GROUP BY chain')).map(r => [r.chain, r.c]));
-  const listed = new Map();
-  for (const l of await db.all('SELECT chain, sku FROM bi_chain_listing')) { if (!listed.has(l.chain)) listed.set(l.chain, []); listed.get(l.chain).push(l.sku); }
-  const byStore = new Map(), pen = new Map();
-  for (const r of rows) {
-    if (!byStore.has(r.store_code)) byStore.set(r.store_code, []);
-    byStore.get(r.store_code).push(r);
-    if (!pen.has(r.chain)) pen.set(r.chain, new Map());
-    const p = pen.get(r.chain).get(r.sku) || { n: 0, rev: 0 };
-    p.n++; p.rev += r.rev_12m; pen.get(r.chain).set(r.sku, p);
-  }
-  for (const s of stores) {
-    const own = byStore.get(s.store_code) || [], have = new Set(own.map(r => r.sku));
-    const slow = own.map(r => ({ ...r, ...skuFlag(r, now) })).filter(r => r.flag === 'cham').sort((a, b) => b.rev_12m - a.rev_12m).slice(0, 3)
-      .map(r => ({ sku: r.sku, name: names.get(r.sku) || r.sku, days_since: r.days_since }));
-    const cp = pen.get(s.chain) || new Map(), total = totals.get(s.chain) || 1;
-    const cand = listed.get(s.chain) || [...cp].filter(([, p]) => p.n >= GAP_MIN_STORES && p.n / total >= GAP_MIN_PENETRATION).map(([sku]) => sku);
-    const missing = cand.filter(k => !have.has(k)).map(k => { const p = cp.get(k); return { sku: k, name: names.get(k) || k, penetration: p ? Math.round(p.n / total * 100) : 0, w: p ? p.rev / total : 0 }; })
-      .sort((a, b) => b.w - a.w).slice(0, 3).map(({ w, ...g }) => g);
-    out.set(s.store_code, { slow, missing });
-  }
-  return out;
 }
 
 /** SKU của một nhóm chuỗi: độ phủ, SKU chậm theo số điểm bán. */
@@ -516,6 +496,6 @@ async function saleStores(db, rep, month) {
 }
 
 module.exports = {
-  ensureTables, syncSalesAndSku, storeSkus, skuCountsByStore, skuHintsBulk, chainSkus, saleKpi, saleStores,
+  ensureTables, syncSalesAndSku, storeSkus, skuCountsByStore, chainSkus, saleKpi, saleStores,
   repsMap, debtByStore, setStoreOwner, repOfUser, matchRepByName, skuFlag, FLAG_LABEL, norm, SKU_ACTIVE_DAYS,
 };

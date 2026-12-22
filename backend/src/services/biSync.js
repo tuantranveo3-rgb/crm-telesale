@@ -208,10 +208,12 @@ SUMMARIZE(
     // điểm bán không còn trong cửa sổ dữ liệu → xóa
     await db.run('DELETE FROM bi_stores WHERE synced_at IS NULL OR synced_at < ?', [stamp]);
 
-    const daily = new Map();
-    for (const e of stores.values()) for (const [day, v] of e.byDate) daily.set(day, (daily.get(day) || 0) + v);
-    await db.run('DELETE FROM bi_daily');
-    await bulk(db, 'INSERT INTO bi_daily (day, revenue) VALUES (?,?)', [...daily].map(([day, v]) => [day, Math.round(v)]));
+    // doanh thu từng ngày của từng điểm bán, đủ cho ước tính cuối tháng (tháng này + 6 tháng trước)
+    const dayFrom = fmtDay(addMonths(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1), -7));
+    const dayRows = [];
+    for (const e of stores.values()) for (const [day, v] of e.byDate) if (day >= dayFrom && Math.round(v)) dayRows.push([e.code, day, Math.round(v)]);
+    await db.run('DELETE FROM bi_store_day');
+    await bulk(db, 'INSERT INTO bi_store_day (store_code, day, revenue) VALUES (?,?,?)', dayRows);
 
     let message = `Đồng bộ ${n} điểm bán từ ${rows.length} dòng chứng từ.`;
     // Vận đơn giao hàng: lỗi ở đây không làm hỏng phần điểm bán đã đồng bộ
@@ -234,6 +236,8 @@ SUMMARIZE(
     try {
       const closed = await require('./biLoop').reconcile(db);
       if (closed) message += ` ${closed} việc nhắc đơn đã ra đơn.`;
+      const sold = await require('./biSkuOps').reconcileOffers(db);
+      if (sold) message += ` ${sold} SKU đã chào được nhập.`;
     } catch (e) {
       message += ` Cảnh báo — chưa đối chiếu việc nhắc đơn: ${e.message}`;
     }

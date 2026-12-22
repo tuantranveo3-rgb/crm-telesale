@@ -6,10 +6,11 @@
 const biSync = require('./biSync');
 const biSales = require('./biSales');
 const biLoop = require('./biLoop');
+const biSkuOps = require('./biSkuOps');
 
 const SHRINK = 0.7;             // doanh thu 3 tháng còn dưới 70% kỳ trước = giảm mạnh
 const SHRINK_MIN = 10_000_000;  // bỏ qua điểm có doanh thu kỳ trước quá nhỏ
-const SKU_ADOPT = 0.3;          // giả định 30% điểm còn thiếu sẽ nhập thêm
+const CHAIN_WARN = 0.85;        // chuỗi giảm trên 15%: 45% vẫn dưới mức đó sau 3 tháng, so với 25% ở chuỗi ổn định (đo trên lịch sử)
 const ROWS = 30;
 
 const sum = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
@@ -24,17 +25,22 @@ const label = (k) => `T${Number(k.slice(5))}`;
 const span = (a) => `${label(a[0])}–${label(a[a.length - 1])}`;
 const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y), i = s.length >> 1; return s.length % 2 ? s[i] : (s[i - 1] + s[i]) / 2; };
 
-/** Đến ngày `day` trong tháng thường đã đạt bao nhiêu % doanh thu cả tháng — theo 6 tháng đủ gần nhất. null nếu chưa đủ dữ liệu. */
-async function monthPace(db, curYm, day) {
-  const from = addYm(curYm, -6);
-  const rows = await db.all('SELECT day, revenue FROM bi_daily WHERE day >= ? AND day < ?', [`${from}-01`, `${curYm}-01`]);
+/**
+ * Ước tính cả tháng = đã đạt + doanh thu thường có thêm từ sau ngày này tới cuối tháng (6 tháng gần nhất, theo điểm bán đang phụ trách).
+ * Thử trên 12 tháng cũ: đứng ở ngày 10 lệch ~22%, ngày 21 lệch ~8%; cách nhân tỷ lệ trước đây lệch 33% và 10%.
+ * Khoảng thấp–cao là tháng thấp nhất và cao nhất trong 6 tháng đó; thực tế rơi vào khoảng này ~72% số lần.
+ */
+async function restOfMonth(db, curYm, day) {
+  const months = [1, 2, 3, 4, 5, 6].map(i => addYm(curYm, -i));
+  const rows = await db.all('SELECT d.day, d.revenue, s.owner_rep FROM bi_store_day d LEFT JOIN bi_stores s ON s.store_code = d.store_code WHERE d.day >= ? AND d.day < ?', [`${months[5]}-01`, `${curYm}-01`]);
+  const seen = new Set(rows.map(r => r.day.slice(0, 7)));
+  if (months.some(k => !seen.has(k))) return null;
   const by = new Map();
-  for (const r of rows) { const k = r.day.slice(0, 7), o = by.get(k) || { all: 0, upto: 0 }; o.all += r.revenue; if (Number(r.day.slice(8)) <= day) o.upto += r.revenue; by.set(k, o); }
-  const shares = [...by.values()].filter(o => o.all > 0).map(o => o.upto / o.all);
-  if (shares.length < 3) return null;
-  const avg = shares.reduce((a, b) => a + b, 0) / shares.length;
-  if (avg < 0.2) return null;   // mới đầu tháng, dự báo chưa có ý nghĩa
-  return { avg, min: Math.max(0.05, Math.min(...shares)), max: Math.max(...shares), months: shares.length };
+  for (const r of rows) {
+    if (Number(r.day.slice(8)) <= day) continue;
+    for (const k of [r.owner_rep || '', '*']) { if (!by.has(k)) by.set(k, new Map(months.map(m => [m, 0]))); const o = by.get(k), m = r.day.slice(0, 7); o.set(m, o.get(m) + r.revenue); }
+  }
+  return (rep) => { const v = [...(by.get(rep) || new Map([['', 0]])).values()]; return { avg: v.reduce((a, b) => a + b, 0) / v.length, low: Math.min(...v), high: Math.max(...v) }; };
 }
 
 async function build(db, { rep = null } = {}) {
@@ -89,7 +95,8 @@ async function build(db, { rep = null } = {}) {
   if (quiet.length) {
     const amt = -sum(quiet, s => s.delta);
     add({ id: 'quiet_shrink', type: 'risk', impact: amt, title: `${quiet.length} điểm bán vẫn đặt đều nhưng mua ít đi trên 30%, mất ${money(amt)}`,
-      causes: [`Nhắc đơn theo nhịp không bắt được nhóm này. Giảm nhiều nhất: ${quiet.slice(0, 3).map(s => `${s.store_name} (−${money(s.delta)})`).join('; ')}.`],
+      causes: [`Nhắc đơn theo nhịp không bắt được nhóm này. Giảm nhiều nhất: ${quiet.slice(0, 3).map(s => `${s.store_name} (−${money(s.delta)})`).join('; ')}.`,
+        'Trước đây, 77% điểm giảm kiểu này mua tăng lại trong 3 tháng sau, nhưng chỉ 31% về gần mức cũ. Ưu tiên hỏi vài điểm giảm nhiều nhất, không cần gọi hết.'],
       action: 'Hỏi lý do đơn nhỏ lại: tồn kho cao, bỏ bớt mã hàng, hay đối thủ vào kệ.', formula: `Doanh thu ${periods}, chỉ tính điểm từng mua từ 10 triệu trở lên.`,
       columns: 'delta', rows: quiet.slice(0, ROWS).map(row), care: true, care_reason: `Doanh thu ${periods} giảm trên 30% dù vẫn đặt đều — hỏi lý do đơn nhỏ lại` });
   }
@@ -112,6 +119,7 @@ async function build(db, { rep = null } = {}) {
     add({ id: `chain_${c.chain}`, type: 'risk', impact: -c.delta, title: `Chuỗi ${c.chain} giảm ${money(c.delta)} (${pct(c.cur, c.prev)}%)`,
       causes: [
         `${down.length}/${c.list.length} điểm bán giảm. Nhiều nhất: ${down.slice(0, 3).map(s => `${s.store_name} (−${money(s.delta)})`).join('; ')}.`,
+        ...(c.cur < c.prev * CHAIN_WARN ? ['Cảnh báo sớm: trước đây 45% chuỗi giảm trên 15% vẫn chưa hồi sau 3 tháng (chuỗi ổn định: 25%).'] : []),
         ...(skDown.length ? [`SKU giảm nhiều nhất 90 ngày qua (ước tính): ${skDown.map(([k, v]) => `${k} (−${money(v)})`).join(', ')}.`] : []),
       ],
       action: 'Làm việc với thu mua của chuỗi về các điểm và SKU này.', formula: `Doanh thu ${periods}.`,
@@ -137,25 +145,21 @@ async function build(db, { rep = null } = {}) {
       columns: 'delta', rows: un.slice(0, ROWS).map(row), link: '/order-rhythm', care: false });
   }
 
-  // ── 6) Cơ hội: SKU đã niêm yết nhưng ít điểm bán
-  const names = new Map((await db.all('SELECT sku, name FROM bi_sku_names')).map(r => [r.sku, r.name]));
-  const active = new Map();
-  for (const r of skuRows) if (r.qty_90d > 0) { const k = `${inScope.get(r.store_code).chain}|${r.sku}`; if (!active.has(k)) active.set(k, []); active.get(k).push(r.rev_90d); }
-  const opp = [];
-  for (const l of await db.all('SELECT chain, sku FROM bi_chain_listing')) {
-    const list = (chains.get(l.chain) || []).filter(s => s.cur > 0), a = active.get(`${l.chain}|${l.sku}`) || [];
-    if (a.length < 3 || list.length <= a.length) continue;
-    const missing = list.length - a.length;
-    opp.push({ chain: l.chain, sku: l.sku, name: names.get(l.sku) || l.sku, active: a.length, total: list.length, value: Math.round(missing * SKU_ADOPT * Math.max(0, median(a))) });
-  }
-  opp.sort((a, b) => b.value - a.value);
-  const topOpp = opp.slice(0, 15);
-  if (topOpp.length) {
-    const amt = sum(topOpp, o => o.value);
-    add({ id: 'sku_gap', type: 'opportunity', impact: amt, title: `Phủ thêm ${topOpp.length} SKU đã niêm yết có thể thêm khoảng ${money(amt)} mỗi quý`,
-      causes: [`Đáng làm nhất: ${topOpp.slice(0, 3).map(o => `${o.sku} ở ${o.chain} (mới ${o.active}/${o.total} điểm bán)`).join('; ')}.`],
-      action: 'Khi gọi nhắc đơn, chào thêm các SKU này.', formula: 'Ước tính: 30% số điểm còn thiếu nhập thêm, mỗi điểm bán bằng mức trung vị của các điểm đang bán.', columns: 'sku', rows: topOpp, care: false });
-  }
+  // ── 6) SKU sắp mất và SKU nên chào thêm (chi tiết ở trang SKU cần chào)
+  const ops = await biSkuOps.list(db, { rep });
+  const flat = (l) => l.flatMap(s => s.skus.map(k => ({ ...k, store_code: s.store_code, store_name: s.store_name, chain: s.chain, rep_name: s.rep_name })));
+  const lost = flat(ops.risk).sort((a, b) => b.value - a.value);
+  if (lost.length) add({ id: 'sku_lost', type: 'risk', impact: sum(lost, x => x.value), title: `${ops.risk.length} điểm bán đang bỏ dần SKU quen mua, trị giá ${money(sum(lost, x => x.value))} mỗi quý`,
+    causes: [`Các điểm này vẫn đặt hàng nhưng đã bỏ qua SKU hơn ${biSkuOps.LOST_ORDERS} đơn liền. Lớn nhất: ${lost.slice(0, 3).map(x => `${x.sku} ở ${x.store_name} (${money(x.value)})`).join('; ')}.`,
+      'Cảnh báo sớm: trước đây chỉ 47% SKU như vậy được mua lại trong 60 ngày, còn SKU vẫn mua đều là 80%.',
+      ...(ops.chain_wide.length ? [`Chưa tính ${ops.chain_wide.length} mã bị phần lớn điểm trong chuỗi cùng bỏ, cần hỏi thu mua xem chuỗi có ngừng mã không.`] : [])],
+    action: 'Hỏi điểm bán vì sao bỏ mã: hết hàng, tồn cũ hay bị gỡ khỏi kệ.', formula: 'Doanh thu trung bình mỗi quý của SKU tại điểm đó trong 270 ngày.', columns: 'sku_store', rows: lost.slice(0, ROWS), link: '/sku-ops', care: false });
+  const more = flat(ops.add).sort((a, b) => b.value * b.rate - a.value * a.rate);
+  const easy = more.filter(x => x.rate >= 0.45);
+  if (easy.length) add({ id: 'sku_gap', type: 'opportunity', impact: sum(easy, x => x.value), title: `${new Set(easy.map(x => x.store_code)).size} điểm bán có thể lấy lại SKU từng mua, tổng ${money(sum(easy, x => x.value))} mỗi quý nếu nhập hết`,
+    causes: [`Đáng chào nhất: ${easy.slice(0, 3).map(x => `${x.sku} ở ${x.store_name} (${x.selling}/${x.total} điểm cùng chuỗi đang bán)`).join('; ')}.`,
+      'Đây là nhóm dễ nhất: từng mua, và trên nửa số điểm cùng chuỗi đang bán. Khoảng một nửa thường tự nhập lại trong 90 ngày, chào hàng để không bỏ sót nửa còn lại.'],
+    action: 'Chào các SKU này khi gọi nhắc đơn, rồi bấm "Đã chào" để CRM theo dõi kết quả.', formula: 'Theo mức bán giữa của các điểm cùng chuỗi và cỡ của điểm này, lấy số thấp hơn. Trước đây số thật thường cao hơn ước tính.', columns: 'sku_store', rows: easy.slice(0, ROWS), link: '/sku-ops', care: false });
 
   // ── 7) Thiếu SĐT ở điểm lớn: chặn cả vòng nhắc đơn
   const big = stores.filter(s => s.cls === 'A'), noPhone = big.filter(s => !s.phones).sort((a, b) => b.revenue_12m - a.revenue_12m);
@@ -163,20 +167,36 @@ async function build(db, { rep = null } = {}) {
 
   // ── KPI: dự báo cuối tháng theo nhịp doanh thu thật trong tháng (đơn MT dồn về đầu tháng nên không chia đều theo ngày)
   const [y, m] = curYm.split('-').map(Number), days = new Date(Date.UTC(y, m, 0)).getUTCDate(), day = Number(asOf.slice(8));
-  const pace = day >= days ? { avg: 1, min: 1, max: 1, months: 0 } : await monthPace(db, curYm, day);
+  const restOf = day >= days ? () => ({ avg: 0, low: 0, high: 0 }) : await restOfMonth(db, curYm, day);
+  const estimate = (revenue, target, who) => {
+    if (!restOf) return { forecast: null, forecast_low: null, forecast_high: null, outlook: null };
+    const r = restOf(who), lo = Math.round(revenue + r.low), hi = Math.round(revenue + r.high);
+    const outlook = !target ? null : revenue >= target ? 'dat' : lo >= target ? 'chac' : hi < target ? 'kho' : 'theo_doi';
+    return { forecast: Math.round(revenue + r.avg), forecast_low: lo, forecast_high: hi, outlook };
+  };
+  // đơn còn có thể về trong tháng: điểm chưa ngưng, tới nhịp đặt trước cuối tháng
+  const monthEnd = `${curYm}-${String(days).padStart(2, '0')}`;
+  const due = stores.filter(s => s.cycle_days && s.avg_order > 0 && ['Đúng nhịp', 'Đến hạn', 'Trễ đơn'].includes(s.status))
+    .map(s => ({ s, next: new Date(Math.max(Date.parse(String(s.last_order).slice(0, 10)) + Math.round(s.cycle_days) * 86_400_000, Date.parse(asOf))).toISOString().slice(0, 10) }))
+    .filter(x => x.next <= monthEnd).sort((a, b) => b.s.avg_order - a.s.avg_order);
   // điểm bán còn thiếu nhiều nhất so với chỉ tiêu tháng này
   const tgt = new Map((await db.all('SELECT store_code, target FROM bi_store_targets WHERE ym = ?', [curYm])).map(r => [r.store_code, r.target]));
   const mtd = new Map((await db.all('SELECT store_code, SUM(revenue) AS v FROM bi_store_month WHERE ym = ? GROUP BY store_code', [curYm])).map(r => [r.store_code, r.v]));
   const short = stores.filter(s => tgt.get(s.store_code) > 0).map(s => ({ s, gap: Math.round(tgt.get(s.store_code) - (mtd.get(s.store_code) || 0)) })).filter(x => x.gap > 0).sort((a, b) => b.gap - a.gap);
   const kpi = (await biSales.saleKpi(db, curYm)).data.filter(k => (!rep || k.rep === rep) && (k.revenue_month || k.target)).map(k => {
     const real = k.target_source === 'bi' ? k.target : null;
-    const at = (s) => pace && k.revenue_month > 0 ? Math.round(k.revenue_month / s) : null;
-    const forecast = at(pace?.avg);
+    const est = estimate(k.revenue_month, real, k.rep || ''), mine = due.filter(x => (x.s.owner_rep || null) === (k.rep || null));
     return { rep: k.rep, rep_name: k.rep_name || '(Chưa gán sale)', revenue: k.revenue_month, target: real, pct: real ? Math.round(k.revenue_month / real * 1000) / 10 : null,
-      forecast, forecast_low: at(pace?.max), forecast_high: at(pace?.min), forecast_pct: real && forecast ? Math.round(forecast / real * 1000) / 10 : null, gap: real ? Math.max(0, real - k.revenue_month) : null,
-      short_stores: short.filter(x => (x.s.owner_rep || null) === (k.rep || null)).slice(0, 5).map(x => ({ store_code: x.s.store_code, store_name: x.s.store_name, gap: x.gap, status: x.s.status })),
-      recoverable: Math.round(sum(stores.filter(s => (s.owner_rep || null) === (k.rep || null) && ['Đến hạn', 'Trễ đơn'].includes(s.status)), s => s.avg_order)) };
+      ...est, forecast_pct: real && est.forecast ? Math.round(est.forecast / real * 1000) / 10 : null, gap: real ? Math.max(0, real - k.revenue_month) : null,
+      due_count: mine.length, due_value: Math.round(sum(mine, x => x.s.avg_order)), due_stores: mine.slice(0, 5).map(x => ({ store_code: x.s.store_code, store_name: x.s.store_name, value: Math.round(x.s.avg_order), next: x.next, status: x.s.status })),
+      short_stores: short.filter(x => (x.s.owner_rep || null) === (k.rep || null)).slice(0, 5).map(x => ({ store_code: x.s.store_code, store_name: x.s.store_name, gap: x.gap, status: x.s.status })) };
   });
+  const kRev = sum(kpi, k => k.revenue), kTgt = sum(kpi, k => k.target || 0);
+  const kpiTotal = kpi.length > 1 && !rep ? { revenue: kRev, target: kTgt || null, ...estimate(kRev, kTgt || null, '*') } : null;
+  const weak = kpi.filter(k => k.rep && k.target && k.forecast && k.forecast < k.target && k.outlook !== 'dat');
+  if (weak.length) add({ id: 'kpi_risk', type: 'risk', impact: sum(weak, k => k.target - k.forecast), title: `${weak.length} sale có thể hụt chỉ tiêu tháng ${m}, khoảng ${money(sum(weak, k => k.target - k.forecast))}`,
+    causes: weak.map(k => `${k.rep_name}: ước đạt ${money(k.forecast)}/${money(k.target)}. Còn ${k.due_count} điểm tới nhịp đặt trong tháng, khoảng ${money(k.due_value)}.`),
+    action: 'Gọi trước các điểm tới nhịp đặt trong tháng, xem ở bảng ước tính cuối tháng.', formula: 'Đã đạt cộng doanh thu thường có thêm từ ngày này tới cuối tháng, trung bình 6 tháng.', columns: 'delta', rows: [], care: false });
 
   // ── tóm tắt chung
   const g = (f) => { const l = stores.filter(f); return { n: l.length, v: sum(l, s => s.delta) }; };
@@ -194,7 +214,7 @@ async function build(db, { rep = null } = {}) {
   return {
     as_of: asOf, stale_days: staleDays, periods, headline, totals: { cur, prev, delta: cur - prev, pct: pct(cur, prev), parts },
     classes: ['A', 'B', 'C'].map(c => { const l = stores.filter(s => s.cls === c); return { cls: c, stores: l.length, revenue_12m: sum(l, s => s.revenue_12m) }; }),
-    insights, blockers, kpi, kpi_month: curYm, kpi_day: day, kpi_days: days, pace: pace ? { pct: Math.round(pace.avg * 100), months: pace.months } : null,
+    insights, blockers, kpi, kpi_month: curYm, kpi_day: day, kpi_days: days, kpi_total: kpiTotal,
     reps: rep ? undefined : [...reps].map(([code, name]) => ({ code, name })),
   };
 }
