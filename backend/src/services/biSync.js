@@ -63,6 +63,7 @@ function ensureTables() {
     await db.run('CREATE INDEX IF NOT EXISTS idx_bi_ship_chain ON bi_shipments(chain, ship_date)');
     try { await db.run('ALTER TABLE customers ADD COLUMN bi_channel TEXT'); } catch {}
     await biSales.ensureTables(db);
+    await require('./biReports').ensureTables(db);
   })().catch(err => { ensured = null; throw err; });
   return ensured;
 }
@@ -232,6 +233,14 @@ SUMMARIZE(
     } catch (e) {
       message += ` Cảnh báo — chưa đồng bộ được SKU/doanh thu sale: ${e.message}`;
     }
+    // Số liệu cho trang Báo cáo BI: lỗi thì giữ số lần trước
+    const reports = require('./biReports');
+    try {
+      const f = await reports.syncFacts(db);
+      message += ` Báo cáo: ${f.rows} dòng, cập nhật ${f.changed}/${f.months} tháng.`;
+    } catch (e) { message += ` Cảnh báo — chưa cập nhật được báo cáo doanh số (giữ số lần trước): ${e.message}`; }
+    try { message += ` ${await reports.syncInvoices(db)} hóa đơn còn nợ.`; }
+    catch (e) { message += ` Cảnh báo — chưa cập nhật được báo cáo công nợ (giữ số lần trước): ${e.message}`; }
     // Đóng các việc nhắc đơn đã có đơn mới
     try {
       const closed = await require('./biLoop').reconcile(db);

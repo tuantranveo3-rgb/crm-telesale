@@ -124,7 +124,7 @@ export const reportsApi = {
 
 export const biApi = {
   status: () => api.get('/bi/status'),
-  sync: () => api.post('/bi/sync', null, { timeout: 180000 }),
+  sync: () => api.post('/bi/sync', null, { timeout: 300000 }),
   channels: () => api.get('/bi/channels'),
   stores: (params) => api.get('/bi/stores', { params }),
   customer: (id) => api.get(`/bi/customers/${id}`),
@@ -146,6 +146,8 @@ export const biApi = {
   deleteContact: (id) => api.delete(`/bi/contacts/${id}`),
   insights: (rep) => api.get('/bi/insights', { params: { rep } }),
   skuOps: (rep) => api.get('/bi/sku-ops', { params: { rep } }),
+  report: (type, params) => api.get(`/bi/reports/${type}`, { params }),
+  exportReport: (type, params) => downloadBlob(`${BASE_URL}/bi/reports/${type}/export?${new URLSearchParams(Object.entries(params).filter(([, v]) => v))}`, `bao_cao_${type}.xlsx`),
   offerSku: (store_code, sku) => api.post('/bi/sku-ops/offer', { store_code, sku }),
   undoOfferSku: (store_code, sku) => api.post('/bi/sku-ops/undo', { store_code, sku }),
   createCareTasks: (codes, reason) => api.post('/bi/tasks/care', { codes, reason }),
