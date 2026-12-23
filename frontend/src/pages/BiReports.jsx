@@ -1,58 +1,35 @@
 import { Fragment, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import toast from 'react-hot-toast';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
-import { biApi } from '../api';
 import { useAuth } from '../context/AuthContext';
+import StoreFilters from '../components/StoreFilters';
+import { PAGE, monthLabel, int, has, Pct, Card, Buttons, More, Gate, useReport, ExportButton } from '../components/ReportParts';
+import { TargetsReport, OrdersReport, SkuCoverReport, DeliveryReport } from '../components/MoreReports';
 import { formatDate, formatShortMoney, BI_STATUS_COLORS } from '../utils/constants';
 
-const PAGE = 50;
-const TABS = [['sales', 'Sản lượng – doanh thu'], ['frequency', 'Tần suất đặt hàng'], ['debt', 'Công nợ']];
+const TABS = [
+  ['sales', 'Sản lượng – doanh thu', 'Bán được bao nhiêu so với năm trước'],
+  ['targets', 'Chỉ tiêu', 'Sale, hệ thống, điểm bán nào đang thiếu so với chỉ tiêu tháng'],
+  ['orders', 'Đơn hàng (PO)', 'Từng đơn đã giao trong tháng, số lượng và SKU trong đơn'],
+  ['skucover', 'Độ phủ SKU', 'Mỗi điểm đang bán bao nhiêu SKU trên tổng SKU của hệ thống, còn thiếu mã nào'],
+  ['frequency', 'Tần suất đặt hàng', 'Số lần đặt mỗi tháng của từng điểm bán'],
+  ['delivery', 'Giao hàng', 'Tỷ lệ giao trễ và danh sách vận đơn trễ'],
+  ['debt', 'Công nợ', 'Hóa đơn còn nợ và quá hạn'],
+];
 const GROUPS = [['chain', 'Chuỗi'], ['store', 'Điểm bán'], ['grp', 'Nhóm sản phẩm'], ['sku', 'SKU']];
-const monthLabel = (k) => { const [y, m] = k.split('-'); return `T${Number(m)}/${y}`; };
-const int = (v) => Math.round(Number(v) || 0).toLocaleString('vi-VN');
-const has = (q, ...parts) => !q || parts.join(' ').toLowerCase().includes(q);
 
-const Pct = ({ v }) => (v === null || v === undefined ? <span className="text-xs text-gray-400">chưa có cùng kỳ</span>
-  : <span className={`text-sm font-medium whitespace-nowrap ${v >= 0 ? 'text-green-700' : 'text-red-600'}`}>{v >= 0 ? '+' : ''}{v.toLocaleString('vi-VN')}%</span>);
-const Card = ({ label, value, children }) => (
-  <div className="card"><div className="text-xs text-gray-500">{label}</div><div className="text-xl font-bold text-gray-900 mt-0.5">{value}</div><div className="text-xs text-gray-500 mt-0.5">{children}</div></div>
-);
-const Buttons = ({ options, value, onChange }) => options.map(([k, l]) => (
-  <button key={k} className={value === k ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'} onClick={() => onChange(k)}>{l}</button>
-));
-const More = ({ total, limit, onMore }) => total > limit && <button className="btn-secondary w-full justify-center" onClick={onMore}>Xem thêm ({total - limit} dòng)</button>;
-
-/** Trạng thái chung: đang tải, lỗi, chưa liên kết sale, chưa đồng bộ. */
-function Gate({ query, children }) {
-  const { data: d, isLoading, error } = query;
-  if (isLoading) return <p className="text-sm text-gray-400">Đang tải...</p>;
-  if (error) return <div className="card p-6 text-sm text-red-600">Không tải được báo cáo: {error.message}</div>;
-  if (d.unlinked) return <div className="card p-6 text-sm text-gray-600">Tài khoản của bạn chưa liên kết với sale trong BI. Nhờ Admin gắn ở trang KPI Sale.</div>;
-  if (d.empty) return <div className="card p-6 text-sm text-gray-600">Chưa có số liệu báo cáo. Admin vào trang Nhịp đặt đơn, bấm "Đồng bộ từ BI" một lần.</div>;
-  return children(d);
-}
-const useReport = (type, params) => useQuery({ queryKey: ['bi-report', type, params], queryFn: () => biApi.report(type, params), placeholderData: (p, prev) => (prev?.queryKey[1] === type ? p : undefined) });
-
-function ExportButton({ type, params }) {
-  const [busy, setBusy] = useState(false);
-  const run = async () => { setBusy(true); try { await biApi.exportReport(type, params); } catch (e) { toast.error(e.message || 'Không tải được file'); } finally { setBusy(false); } };
-  return <button className="btn-secondary btn-sm ml-auto" disabled={busy} onClick={run}>{busy ? 'Đang tạo file...' : 'Tải Excel'}</button>;
-}
-
-function SalesReport({ rep }) {
-  const [f, setF] = useState({ month: '', period: 'month', group: 'chain', chain: '', store: '', grp: '' });
+function SalesReport({ rep, chain, onChain }) {
+  const [f, setF] = useState({ month: '', period: 'month', group: 'chain', store: '', grp: '' });
   const [storeName, setStoreName] = useState('');
   const [metric, setMetric] = useState('revenue');
   const [sort, setSort] = useState('top');
   const [q, setQ] = useState('');
   const [limit, setLimit] = useState(PAGE);
   const set = (p) => { setF(o => ({ ...o, ...p })); setLimit(PAGE); };
-  const params = { ...f, rep };
+  const params = { ...f, rep, chain };
   const query = useReport('sales', params);
   const drill = (r) => {
     setQ('');
-    if (f.group === 'chain') set({ chain: r.key, group: 'store' });
+    if (f.group === 'chain') { onChain(r.key); set({ group: 'store' }); }
     else if (f.group === 'store') { setStoreName(r.name); set({ store: r.key, group: 'sku' }); }
     else if (f.group === 'grp') set({ grp: r.key, group: 'sku' });
   };
@@ -75,7 +52,7 @@ function SalesReport({ rep }) {
             <Card label={`Doanh thu năm trước, ${ly}`} value={formatShortMoney(t.revenue_ly)}>Chênh {t.diff >= 0 ? '+' : ''}{formatShortMoney(t.diff)}</Card>
             <Card label="Sản lượng" value={int(t.qty)}><Pct v={t.qty_pct} /> <span className="whitespace-nowrap">(năm trước {int(t.qty_ly)})</span></Card>
             {t.target ? <Card label="Chỉ tiêu tháng" value={formatShortMoney(t.target)}>Đạt {Math.round(t.revenue / t.target * 100)}%</Card>
-              : <Card label="Chỉ tiêu tháng" value="—">{f.period === 'ytd' ? 'Chỉ xem được theo từng tháng' : f.chain || f.store || f.grp ? 'Bỏ lọc để xem chỉ tiêu' : 'BI chưa có chỉ tiêu tháng này'}</Card>}
+              : <Card label="Chỉ tiêu tháng" value="—">{f.period === 'ytd' ? 'Chỉ xem được theo từng tháng' : chain || f.store || f.grp ? 'Bỏ lọc để xem chỉ tiêu' : 'BI chưa có chỉ tiêu tháng này'}</Card>}
           </div>
           <div className="card">
             <div className="flex flex-wrap items-center gap-2 mb-2"><h2 className="font-semibold text-sm mr-auto">Từng tháng, {d.year} so với {d.year - 1}</h2><Buttons options={[['revenue', 'Doanh thu'], ['qty', 'Sản lượng']]} value={metric} onChange={setMetric} /></div>
@@ -96,8 +73,8 @@ function SalesReport({ rep }) {
             <Buttons options={GROUPS} value={f.group} onChange={k => { setQ(''); set({ group: k }); }} />
             <select className="input w-auto" aria-label="Sắp xếp" value={sort} onChange={e => setSort(e.target.value)}><option value="top">Doanh thu cao nhất</option><option value="down">Giảm nhiều nhất</option></select>
             <input className="input w-full sm:w-52" placeholder="Tìm trong bảng..." value={q} onChange={e => { setQ(e.target.value); setLimit(PAGE); }} />
-            {[['chain', 'Chuỗi', f.chain], ['store', 'Điểm bán', f.store && storeName], ['grp', 'Nhóm', f.grp]].filter(x => x[2]).map(([k, l, v]) => (
-              <button key={k} className="badge-teal" title="Bỏ lọc" onClick={() => set({ [k]: '' })}>{l}: {v} ×</button>
+            {[['chain', 'Chuỗi', chain], ['store', 'Điểm bán', f.store && storeName], ['grp', 'Nhóm', f.grp]].filter(x => x[2]).map(([k, l, v]) => (
+              <button key={k} className="badge-teal" title="Bỏ lọc" onClick={() => (k === 'chain' ? onChain('') : set({ [k]: '' }))}>{l}: {v} ×</button>
             ))}
           </div>
           <div className="table-container bg-white"><table className="table">
@@ -122,13 +99,13 @@ function SalesReport({ rep }) {
   );
 }
 
-function FrequencyReport({ rep }) {
+function FrequencyReport({ rep, chain }) {
   const [q, setQ] = useState('');
   const [only, setOnly] = useState('all');
   const [limit, setLimit] = useState(PAGE);
   const s = q.trim().toLowerCase();
   return (
-    <Gate query={useReport('frequency', { rep })}>{(d) => {
+    <Gate query={useReport('frequency', { rep, chain })}>{(d) => {
       const none = d.rows.filter(r => !r.counts[5] && r.avg_month >= 1);
       const rows = (only === 'none' ? none : d.rows).filter(r => has(s, r.store_name, r.store_code, r.chain, r.rep_name));
       return (
@@ -136,7 +113,7 @@ function FrequencyReport({ rep }) {
           <div className="card flex flex-wrap items-center gap-2">
             <Buttons options={[['all', `Tất cả (${d.rows.length})`], ['none', `Tháng này chưa đặt (${none.length})`]]} value={only} onChange={k => { setOnly(k); setLimit(PAGE); }} />
             <input className="input w-full sm:w-56" placeholder="Tìm điểm bán, chuỗi..." value={q} onChange={e => { setQ(e.target.value); setLimit(PAGE); }} />
-            <ExportButton type="frequency" params={{ rep }} />
+            <ExportButton type="frequency" params={{ rep, chain }} />
           </div>
           <p className="text-xs text-gray-500">Mỗi ô là số ngày có xuất hàng trong tháng. Số liệu BI đến {formatDate(d.as_of)}.{only === 'none' && ' Chỉ gồm điểm bình thường đặt ít nhất 1 lần mỗi tháng.'}</p>
           <div className="table-container bg-white"><table className="table">
@@ -176,14 +153,14 @@ function Invoices({ rep, store }) {
   );
 }
 
-function DebtReport({ rep }) {
+function DebtReport({ rep, chain }) {
   const [q, setQ] = useState('');
   const [only, setOnly] = useState('overdue');
   const [open, setOpen] = useState('');
   const [limit, setLimit] = useState(PAGE);
   const s = q.trim().toLowerCase();
   return (
-    <Gate query={useReport('debt', { rep })}>{(d) => {
+    <Gate query={useReport('debt', { rep, chain })}>{(d) => {
       const over = d.rows.filter(r => r.overdue > 0);
       const rows = (only === 'overdue' ? over : d.rows).filter(r => has(s, r.store_name, r.store_code, r.chain, r.rep_name));
       const t = d.total;
@@ -199,7 +176,7 @@ function DebtReport({ rep }) {
           <div className="card flex flex-wrap items-center gap-2">
             <Buttons options={[['overdue', `Quá hạn (${over.length})`], ['all', `Tất cả (${d.rows.length})`]]} value={only} onChange={k => { setOnly(k); setLimit(PAGE); }} />
             <input className="input w-full sm:w-56" placeholder="Tìm điểm bán, chuỗi..." value={q} onChange={e => { setQ(e.target.value); setLimit(PAGE); }} />
-            <ExportButton type="debt" params={{ rep }} />
+            <ExportButton type="debt" params={{ rep, chain }} />
           </div>
           <div className="table-container bg-white"><table className="table">
             <thead><tr><th>Điểm bán</th><th className="text-right">Còn nợ</th><th className="text-right">Quá hạn</th><th className="text-right">≤ 30 ngày</th><th className="text-right">31–60</th><th className="text-right">61–90</th><th className="text-right">&gt; 90</th></tr></thead>
@@ -224,22 +201,25 @@ function DebtReport({ rep }) {
   );
 }
 
+const REPORTS = { sales: SalesReport, targets: TargetsReport, orders: OrdersReport, skucover: SkuCoverReport, frequency: FrequencyReport, delivery: DeliveryReport, debt: DebtReport };
+
 export default function BiReports() {
   const { canManage } = useAuth();
   const [tab, setTab] = useState('sales');
-  const [rep, setRep] = useState('');
-  const { data: kpi } = useQuery({ queryKey: ['bi-report-reps'], queryFn: () => biApi.report('debt', {}), enabled: !!canManage, staleTime: 600000 });
-  const Report = { sales: SalesReport, frequency: FrequencyReport, debt: DebtReport }[tab];
+  const [f, setF] = useState({ rep: '', chain: '' });
+  const Report = REPORTS[tab];
   return (
     <div className="space-y-4">
       <div className="page-header flex-wrap gap-2">
         <div><h1 className="page-title">📑 Báo cáo BI</h1><p className="text-xs text-gray-500 mt-1">{canManage ? 'Khách MT, lấy từ Power BI.' : 'Các điểm bán MT bạn phụ trách, lấy từ Power BI.'}</p></div>
-        {canManage && <select className="input w-auto" aria-label="Sale" value={rep} onChange={e => setRep(e.target.value)}>
-          <option value="">Tất cả sale</option>{(kpi?.reps || []).map(r => <option key={r.code} value={r.code}>{r.name}</option>)}<option value="__none">Chưa gán sale</option>
-        </select>}
+        <div className="flex flex-wrap gap-2"><StoreFilters value={f} onChange={setF} /></div>
       </div>
-      <div className="flex flex-wrap gap-2"><Buttons options={TABS} value={tab} onChange={setTab} /></div>
-      <Report rep={canManage ? rep : undefined} />
+      <div>
+        <div className="flex flex-wrap gap-2"><Buttons options={TABS} value={tab} onChange={setTab} /></div>
+        <p className="text-sm text-gray-600 mt-2">{TABS.find(t => t[0] === tab)[2]}.</p>
+      </div>
+      {/* đổi sale thì làm mới báo cáo, tránh giữ lại điểm bán đang xem của sale trước */}
+      <Report key={`${tab}|${f.rep}`} rep={canManage ? f.rep : undefined} chain={f.chain || undefined} onChain={(chain) => setF(o => ({ ...o, chain }))} />
     </div>
   );
 }

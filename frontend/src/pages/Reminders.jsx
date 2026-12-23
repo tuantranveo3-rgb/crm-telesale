@@ -4,6 +4,8 @@ import toast from 'react-hot-toast';
 import { biApi } from '../api';
 import { useAuth } from '../context/AuthContext';
 import StoreContactsModal from '../components/StoreContactsModal';
+import StoreFilters from '../components/StoreFilters';
+import { StoreNotes, OrderHistory, CoverageText } from '../components/StoreOrders';
 import { formatDate, formatShortMoney } from '../utils/constants';
 
 const TABS = [
@@ -50,7 +52,7 @@ function Brief({ code }) {
   const { data, isLoading } = useQuery({ queryKey: ['bi-brief', code], queryFn: () => biApi.storeBrief(code) });
   if (isLoading) return <p className="text-xs text-gray-400 mt-3">Đang tải thông tin đơn...</p>;
   if (!data) return null;
-  const { store: s, shipments, recent_skus, debt } = data;
+  const { store: s, shipments, debt } = data;
   return (
     <div className="mt-3 rounded border border-primary-100 bg-primary-50/40 p-3 text-sm space-y-3">
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -59,13 +61,8 @@ function Brief({ code }) {
         <div><div className="text-xs text-gray-500">Doanh thu TB 6 tháng</div><div className="font-medium">{formatShortMoney(s.avg_month_6m)}/tháng</div><div className="text-xs text-gray-400">{s.trend_pct != null ? `xu hướng 3T ${s.trend_pct >= 0 ? '▲' : '▼'} ${Math.abs(s.trend_pct)}%` : ''}</div></div>
         <div><div className="text-xs text-gray-500">Công nợ</div><div className={`font-medium ${debt?.overdue > 0 ? 'text-red-600' : ''}`}>{debt ? formatShortMoney(debt.total) : 'Không có'}</div>{debt?.overdue > 0 && <div className="text-xs text-red-600">quá hạn {formatShortMoney(debt.overdue)}</div>}</div>
       </div>
-      {recent_skus.length > 0 && (
-        <div>
-          <div className="text-xs font-medium text-gray-600 mb-1">SKU mua gần nhất</div>
-          <div className="table-container"><table className="table"><thead><tr><th>SKU</th><th>Mua lần cuối</th><th className="text-right">SL 90 ngày</th><th className="text-right">SL 12 tháng</th></tr></thead>
-            <tbody>{recent_skus.map(k => <tr key={k.sku}><td><span className="font-medium">{k.sku}</span> <span className="text-xs text-gray-400">{k.name}</span></td><td>{formatDate(k.last_date)}</td><td className="text-right">{k.qty_90d || 0}</td><td className="text-right">{k.qty_12m}</td></tr>)}</tbody></table></div>
-        </div>
-      )}
+      <StoreNotes code={code} />
+      <OrderHistory code={code} />
       <div>
         <div className="text-xs font-medium text-gray-600 mb-1">Vận đơn gần đây</div>
         {shipments.length === 0 ? <p className="text-xs text-gray-400">Chưa có vận đơn khớp với điểm bán này.</p> : (
@@ -116,6 +113,9 @@ function TaskCard({ t, results, onChanged, onContacts }) {
         </div>
       )}
 
+      {t.coverage && <p className="text-sm mt-2">Đang bán <CoverageText c={t.coverage} />{t.coverage.system !== null && ' so với hệ thống'}</p>}
+      {t.last_note && <p className="text-sm mt-2 rounded bg-amber-50 px-2 py-1 break-words">Ghi chú: {t.last_note.note} <span className="text-xs text-gray-500">({t.last_note.author || 'Không rõ'}, {formatDate(t.last_note.created_at)}{t.last_note.n > 1 ? `, còn ${t.last_note.n - 1} ghi chú khác` : ''})</span></p>}
+
       <div className="mt-3 flex items-center gap-2 flex-wrap">
         {t.contacts.length ? t.contacts.map(c => (
           <a key={c.id} href={`tel:${c.phone}`} onClick={() => setBrief(true)} className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1 text-sm text-primary-700 hover:bg-primary-100">
@@ -125,7 +125,7 @@ function TaskCard({ t, results, onChanged, onContacts }) {
         <button className="text-xs text-primary-600" onClick={() => onContacts(t)}>{t.contacts.length ? 'Sửa SĐT' : '＋ Thêm SĐT'}</button>
       </div>
 
-      <div className="mt-2"><button className="text-xs text-primary-600" onClick={() => setBrief(!brief)}>{brief ? '▾ Ẩn thông tin đơn hàng' : '▸ Xem thông tin đơn hàng'}</button></div>
+      <div className="mt-2"><button className="text-xs text-primary-600" onClick={() => setBrief(!brief)}>{brief ? '▾ Ẩn ghi chú và lịch sử đơn' : '▸ Ghi chú và lịch sử đơn'}</button></div>
       {brief && <Brief code={t.store_code} />}
 
       {t.result && (
@@ -179,13 +179,12 @@ export default function Reminders() {
   const { canManage } = useAuth();
   const qc = useQueryClient();
   const [tab, setTab] = useState('today');
-  const [rep, setRep] = useState('');
+  const [f, setF] = useState({ rep: '', chain: '' });
   const [q, setQ] = useState('');
   const [contactTask, setContactTask] = useState(null);
   const [generating, setGenerating] = useState(false);
 
-  const { data, isLoading } = useQuery({ queryKey: ['bi-tasks', tab, rep, q], queryFn: () => biApi.tasks({ status: tab, rep: rep || undefined, q: q || undefined }) });
-  const { data: storeData } = useQuery({ queryKey: ['bi-reps'], queryFn: () => biApi.stores({ q: '__none__' }), enabled: canManage, staleTime: 600000 });
+  const { data, isLoading } = useQuery({ queryKey: ['bi-tasks', tab, f, q], queryFn: () => biApi.tasks({ status: tab, rep: f.rep || undefined, chain: f.chain || undefined, q: q || undefined }) });
   const tasks = data?.data || [];
   const results = data?.results || {};
   const refresh = () => { qc.invalidateQueries({ queryKey: ['bi-tasks'] }); qc.invalidateQueries({ queryKey: ['bi-tasks-summary'] }); qc.invalidateQueries({ queryKey: ['bi-loop-stats'] }); };
@@ -218,13 +217,7 @@ export default function Reminders() {
       <div className="card">
         <div className="flex flex-wrap gap-2 items-center">
           {TABS.map(t => <button key={t.key} onClick={() => setTab(t.key)} className={`btn-sm ${tab === t.key ? 'btn-primary' : 'btn-secondary'}`}>{t.label}</button>)}
-          {canManage && (
-            <select className="input w-auto" value={rep} onChange={e => setRep(e.target.value)}>
-              <option value="">Tất cả sale</option>
-              <option value="__none">(Chưa gán sale)</option>
-              {(storeData?.reps || []).map(r => <option key={r.code} value={r.code}>{r.name}</option>)}
-            </select>
-          )}
+          <StoreFilters value={f} onChange={setF} />
           <input className="input w-auto" placeholder="Tìm điểm bán..." value={q} onChange={e => setQ(e.target.value)} />
           <span className="text-xs text-gray-500 ml-auto">{tasks.length} việc{callbackDue ? ` · ${callbackDue} đến hẹn gọi lại` : ''}{(tab === 'open' || tab === 'today') && noPhone ? ` · ${noPhone} chưa có SĐT` : ''}</span>
         </div>

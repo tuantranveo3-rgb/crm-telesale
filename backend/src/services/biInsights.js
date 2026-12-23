@@ -43,7 +43,8 @@ async function restOfMonth(db, curYm, day) {
   return (rep) => { const v = [...(by.get(rep) || new Map([['', 0]])).values()]; return { avg: v.reduce((a, b) => a + b, 0) / v.length, low: Math.min(...v), high: Math.max(...v) }; };
 }
 
-async function build(db, { rep = null } = {}) {
+async function build(db, { rep = null, chain = null } = {}) {
+  const none = rep === '__none', repIs = (code) => !rep || (none ? !code : code === rep);
   await biLoop.ensureTables(db);
   const today = biLoop.today();
   const raw = await db.all('SELECT * FROM bi_stores');
@@ -67,7 +68,7 @@ async function build(db, { rep = null } = {}) {
     if (curM.includes(r.ym)) o.cur += r.v; else if (prevM.includes(r.ym)) o.prev += r.v;
     rev.set(r.store_code, o);
   }
-  const stores = allStores.filter(s => !rep || s.owner_rep === rep).map(s => {
+  const stores = allStores.filter(s => repIs(s.owner_rep) && (!chain || s.chain === chain)).map(s => {
     const r = rev.get(s.store_code) || { cur: 0, prev: 0 }, d = debts.get(s.store_code);
     return { ...s, ...biLoop.moneyAtRisk(s), cur: Math.round(r.cur), prev: Math.round(r.prev), delta: Math.round(r.cur - r.prev), cls: cls.get(s.store_code) || 'C',
       overdue: d ? d.overdue : 0, phones: contacts.get(s.store_code) || 0, rep_name: s.owner_rep ? reps.get(s.owner_rep) || s.owner_rep : null };
@@ -138,7 +139,7 @@ async function build(db, { rep = null } = {}) {
   }
 
   // ── 5) Điểm bán chưa có sale (chỉ quản lý xem toàn bộ)
-  if (!rep) {
+  if (!rep || none) {
     const un = stores.filter(s => !s.owner_rep && s.cur > 0).sort((a, b) => b.cur - a.cur);
     if (un.length) add({ id: 'unassigned', type: 'risk', impact: sum(un, s => s.cur), title: `${un.length} điểm bán chưa có sale phụ trách, doanh thu ${span(curM)} là ${money(sum(un, s => s.cur))}`,
       causes: [`Lớn nhất: ${un.slice(0, 3).map(s => `${s.store_name} (${money(s.cur)})`).join('; ')}.`], action: 'Gán sale ở trang Nhịp đặt đơn (lọc "Chưa gán sale").', formula: `Doanh thu ${span(curM)}.`,
@@ -146,7 +147,7 @@ async function build(db, { rep = null } = {}) {
   }
 
   // ── 6) SKU sắp mất và SKU nên chào thêm (chi tiết ở trang SKU cần chào)
-  const ops = await biSkuOps.list(db, { rep });
+  const ops = await biSkuOps.list(db, { rep, chain });
   const flat = (l) => l.flatMap(s => s.skus.map(k => ({ ...k, store_code: s.store_code, store_name: s.store_name, chain: s.chain, rep_name: s.rep_name })));
   const lost = flat(ops.risk).sort((a, b) => b.value - a.value);
   if (lost.length) add({ id: 'sku_lost', type: 'risk', impact: sum(lost, x => x.value), title: `${ops.risk.length} điểm bán đang bỏ dần SKU quen mua, trị giá ${money(sum(lost, x => x.value))} mỗi quý`,
@@ -183,7 +184,8 @@ async function build(db, { rep = null } = {}) {
   const tgt = new Map((await db.all('SELECT store_code, target FROM bi_store_targets WHERE ym = ?', [curYm])).map(r => [r.store_code, r.target]));
   const mtd = new Map((await db.all('SELECT store_code, SUM(revenue) AS v FROM bi_store_month WHERE ym = ? GROUP BY store_code', [curYm])).map(r => [r.store_code, r.v]));
   const short = stores.filter(s => tgt.get(s.store_code) > 0).map(s => ({ s, gap: Math.round(tgt.get(s.store_code) - (mtd.get(s.store_code) || 0)) })).filter(x => x.gap > 0).sort((a, b) => b.gap - a.gap);
-  const kpi = (await biSales.saleKpi(db, curYm)).data.filter(k => (!rep || k.rep === rep) && (k.revenue_month || k.target)).map(k => {
+  // chỉ tiêu và ước tính tính theo sale, không tách được theo hệ thống
+  const kpi = chain ? [] : (await biSales.saleKpi(db, curYm)).data.filter(k => repIs(k.rep) && (k.revenue_month || k.target)).map(k => {
     const real = k.target_source === 'bi' ? k.target : null;
     const est = estimate(k.revenue_month, real, k.rep || ''), mine = due.filter(x => (x.s.owner_rep || null) === (k.rep || null));
     return { rep: k.rep, rep_name: k.rep_name || '(Chưa gán sale)', revenue: k.revenue_month, target: real, pct: real ? Math.round(k.revenue_month / real * 1000) / 10 : null,

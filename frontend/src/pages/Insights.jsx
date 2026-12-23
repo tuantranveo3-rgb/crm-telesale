@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { biApi } from '../api';
 import { useAuth } from '../context/AuthContext';
+import StoreFilters from '../components/StoreFilters';
 import { formatDate, formatShortMoney } from '../utils/constants';
 
 const CLS_BADGE = { A: 'badge-red', B: 'badge-yellow', C: 'badge-gray' };
@@ -126,20 +127,17 @@ function Kpi({ d }) {
 
 export default function Insights() {
   const { canManage } = useAuth();
-  const [rep, setRep] = useState('');
-  const { data: d, isLoading, error } = useQuery({ queryKey: ['bi-insights', rep], queryFn: () => biApi.insights(rep || undefined) });
-  const { data: all } = useQuery({ queryKey: ['bi-insights', ''], queryFn: () => biApi.insights(), enabled: canManage });
+  const [f, setF] = useState({ rep: '', chain: '' });
+  const { data: d, isLoading, error } = useQuery({ queryKey: ['bi-insights', f], queryFn: () => biApi.insights({ rep: f.rep || undefined, chain: f.chain || undefined }) });
 
   return (
     <div className="space-y-4">
-      <div className="page-header">
+      <div className="page-header flex-wrap gap-2">
         <div>
           <h1 className="page-title">💡 Nhận định</h1>
           {d?.as_of && <p className="text-xs text-gray-500 mt-1">Số liệu BI đến ngày {formatDate(d.as_of)}. So sánh {d.periods} (chỉ dùng tháng đã đủ ngày).</p>}
         </div>
-        {canManage && <select className="input w-auto" value={rep} onChange={e => setRep(e.target.value)}>
-          <option value="">Tất cả sale</option>{(all?.reps || []).map(r => <option key={r.code} value={r.code}>{r.name}</option>)}
-        </select>}
+        <div className="flex flex-wrap gap-2"><StoreFilters value={f} onChange={setF} /></div>
       </div>
 
       {isLoading ? <p className="text-sm text-gray-400">Đang phân tích...</p>
@@ -160,7 +158,7 @@ export default function Insights() {
                 <span>{b.title}. Nhập số cho nhóm này trước.</span><Link to="/order-rhythm" className="btn-secondary btn-sm">Nhập SĐT</Link>
               </div>
             ))}
-            <Kpi d={d} />
+            {f.chain ? <p className="text-xs text-gray-500">Ước tính cuối tháng tính theo sale nên không hiện khi đang lọc một hệ thống. Chỉ tiêu theo hệ thống xem ở Báo cáo BI, mục Chỉ tiêu.</p> : <Kpi d={d} />}
             {d.insights.length === 0 && <div className="card p-6 text-sm text-gray-500">Không có vấn đề nào đủ lớn để nêu.</div>}
             {d.insights.map((it, i) => <InsightCard key={it.id} item={it} index={i + 1} canManage={canManage} />)}
           </>

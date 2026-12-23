@@ -1,3 +1,4 @@
+import { CoverageText } from './StoreOrders';
 import { BI_STATUS_COLORS, formatDate, formatShortMoney } from '../utils/constants';
 
 // Biểu đồ cột mini 12 tháng doanh thu của điểm bán
@@ -61,7 +62,7 @@ function Debt({ d }) {
   return <span className={d.overdue > 0 ? 'text-xs font-medium text-red-600' : 'text-xs'} title={`Dư nợ ${formatShortMoney(d.total)}, quá hạn ${formatShortMoney(d.overdue)}`}>{formatShortMoney(d.overdue > 0 ? d.overdue : d.total)}{d.overdue > 0 && ' QH'}</span>;
 }
 
-export default function BiStoreTable({ stores, showChain = true, onPickStore, onPickSku, reps, onAssign, onContacts }) {
+export default function BiStoreTable({ stores, showChain = true, onPickStore, onPickSku, reps, onAssign, onContacts, onHistory }) {
   if (!stores?.length) return <p className="text-gray-400 text-sm text-center py-8">Không có điểm bán nào</p>;
   return (
     <div className="table-container">
@@ -90,6 +91,8 @@ export default function BiStoreTable({ stores, showChain = true, onPickStore, on
               <td>
                 <div className="font-medium">{s.store_name}</div>
                 <div className="text-xs font-mono text-gray-400">{s.store_code}</div>
+                {onHistory && s.can_open && <button type="button" className="text-xs text-primary-700 hover:underline whitespace-nowrap" onClick={() => onHistory(s)}>{s.last_note ? `Ghi chú (${s.last_note.n}), đơn cũ` : 'Ghi chú, đơn cũ'}</button>}
+                {s.last_note && onHistory && <div className="text-xs text-gray-600 max-w-[220px] truncate" title={s.last_note.note}>{s.last_note.note}</div>}
               </td>
               {showChain && <td><span className="badge-teal">{s.chain}</span></td>}
               <td className="whitespace-nowrap">{s.cycle_days ? `~${Math.round(s.cycle_days)} ngày` : <span className="text-gray-300">—</span>}</td>
@@ -111,7 +114,7 @@ export default function BiStoreTable({ stores, showChain = true, onPickStore, on
               <td><Debt d={s.debt} /></td>
               <td><Trend pct={s.trend_pct} /></td>
               <td><Delivery d={s.delivery} onClick={onPickStore && s.delivery ? () => onPickStore(s) : undefined} /></td>
-              <td><SkuCell k={s.sku} onClick={onPickSku && s.sku ? () => onPickSku(s) : undefined} /></td>
+              <td><SkuCell k={s.sku} onClick={onPickSku && s.sku ? () => onPickSku(s) : undefined} />{s.coverage && s.coverage.system !== null && <div className="text-xs whitespace-nowrap mt-0.5" title="SKU đang bán / tổng SKU của hệ thống"><CoverageText c={s.coverage} /></div>}</td>
               <td><Spark monthly={s.monthly} /></td>
               <td className="text-right whitespace-nowrap">{formatShortMoney(s.revenue_12m)}</td>
             </tr>

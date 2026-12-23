@@ -89,7 +89,7 @@ async function hints(db, stores) {
     missing: o ? o.add.slice(0, 3).map(r => ({ sku: r.sku, name: r.name, penetration: r.penetration })) : [] }]; }));
 }
 
-async function list(db, { rep = null } = {}) {
+async function list(db, { rep = null, chain = null } = {}) {
   const { as_of, stores } = await compute(db), reps = await biSales.repsMap(db);
   const offers = new Map((await db.all('SELECT store_code, sku, MAX(offered_date) AS d FROM bi_sku_offers WHERE offered_date >= ? AND bought_date IS NULL GROUP BY store_code, sku',
     [new Date(Date.parse(vnToday()) - OFFER_DAYS * DAY).toISOString().slice(0, 10)])).map(r => [`${r.store_code}|${r.sku}`, r.d]));
@@ -97,7 +97,8 @@ async function list(db, { rep = null } = {}) {
   const sum = (a) => a.reduce((s, x) => s + x.value, 0);
   const risk = [], add = [], wide = new Map();
   for (const [code, o] of stores) {
-    if (rep && o.store.owner_rep !== rep) continue;
+    if (rep && (rep === '__none' ? o.store.owner_rep : o.store.owner_rep !== rep)) continue;
+    if (chain && o.store.chain !== chain) continue;
     const head = { store_code: code, store_name: o.store.store_name, chain: o.store.chain, rep_name: o.store.owner_rep ? reps.get(o.store.owner_rep) || o.store.owner_rep : null };
     const r = o.risk.filter(x => !x.chain_wide && x.value > 0), a = o.add.slice(0, 8);
     if (r.length) risk.push({ ...head, value: sum(r), skus: r.map(mark(code)) });

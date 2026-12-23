@@ -47,7 +47,7 @@ function replaceStmts(table, cols, rows, del) {
   return out;
 }
 const metaStmt = (k, v) => ['INSERT INTO bi_report_meta (k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v = excluded.v', [k, v]];
-async function meta(db) { return Object.fromEntries((await db.all("SELECT k, v FROM bi_report_meta WHERE k NOT LIKE 'h:%'")).map(r => [r.k, r.v])); }
+async function meta(db) { return Object.fromEntries((await db.all("SELECT k, v FROM bi_report_meta WHERE k NOT LIKE '_:%'")).map(r => [r.k, r.v])); }
 
 function toRows(rows) {
   // SKU trống (chiết khấu tiền, điều chỉnh…) gom vào một dòng để tổng vẫn bằng BI
@@ -129,6 +129,12 @@ function repCond(rep) {
   if (rep === '__none') return { sql: 'b.store_code IS NOT NULL AND b.owner_rep IS NULL', args: [] };
   return { sql: 'b.owner_rep = ?', args: [rep] };
 }
+const CHAIN_OF_STORE = 'b.chain';
+/** Điều kiện theo sale và hệ thống. chainExpr = biểu thức tên hệ thống trong câu truy vấn. */
+function scope(rep, chain, chainExpr) {
+  const rc = repCond(rep);
+  return chain ? { sql: `${rc.sql} AND ${chainExpr} = ?`, args: [...rc.args, chain] } : rc;
+}
 const CHAIN = "COALESCE(b.chain, fs.chain, '(không rõ)')";
 const GRP = `COALESCE(k.grp, '${OTHER}')`;
 const GROUPS = {
@@ -152,8 +158,7 @@ async function sales(db, { rep, month, period, group, chain, store, grp }) {
   const isCut = !!m.partial && to === last;   // tháng đang chạy: cùng kỳ chỉ tính tới cùng ngày
   const lyFrom = lastYear(from), lyTo = isCut ? addYm(lastYear(to), -1) : lastYear(to);
 
-  const rc = repCond(rep), conds = [rc.sql], args = [...rc.args];
-  if (chain) { conds.push(`${CHAIN} = ?`); args.push(chain); }
+  const rc = scope(rep, chain, CHAIN), conds = [rc.sql], args = [...rc.args];
   if (store) { conds.push('f.store_code = ?'); args.push(store); }
   if (grp) { conds.push(`${GRP} = ?`); args.push(grp); }
   const where = conds.join(' AND ');
@@ -187,12 +192,12 @@ async function sales(db, { rep, month, period, group, chain, store, grp }) {
 }
 
 /** Số ngày có xuất hàng của từng điểm bán trong 6 tháng gần nhất. */
-async function frequency(db, { rep }) {
+async function frequency(db, { rep, chain }) {
   await ensureTables(db);
   const lastDay = (await db.get('SELECT MAX(day) AS d FROM bi_store_day'))?.d;
   if (!lastDay) return { empty: true, rows: [], months: [] };
   const last = String(lastDay).slice(0, 7), months = Array.from({ length: 6 }, (_, i) => addYm(last, i - 5));
-  const rc = repCond(rep);
+  const rc = scope(rep, chain, CHAIN_OF_STORE);
   const stores = await db.all(`SELECT b.store_code, b.store_name, b.chain, b.last_order, b.cycle_days, b.revenue_12m, b.owner_rep, r.name AS rep_name
     FROM bi_stores b LEFT JOIN bi_reps r ON r.code = b.owner_rep WHERE ${rc.sql}`, rc.args);
   const cnt = await db.all(`SELECT d.store_code, substr(d.day, 1, 7) AS ym, COUNT(*) AS n, SUM(d.revenue) AS rev FROM bi_store_day d JOIN bi_stores b ON b.store_code = d.store_code
@@ -212,11 +217,12 @@ async function frequency(db, { rep }) {
 }
 
 /** Công nợ theo điểm bán, chia theo tuổi nợ (số ngày từ ngày hóa đơn, như BI). */
-async function debt(db, { rep }) {
+const DEBT_CHAIN = 'COALESCE(b.chain, i.chain)';
+async function debt(db, { rep, chain }) {
   await ensureTables(db);
   const asOf = (await meta(db)).debt_as_of;
   if (!asOf) return { empty: true, rows: [] };
-  const rc = repCond(rep);
+  const rc = scope(rep, chain, DEBT_CHAIN);
   const rows = await db.all(`SELECT i.store_code, MAX(i.store_name) AS store_name, MAX(i.chain) AS chain, MAX(r.name) AS rep_name, COUNT(*) AS invoices, SUM(i.remaining) AS total,
       SUM(CASE WHEN i.due_date < ? THEN i.remaining ELSE 0 END) AS overdue,
       SUM(CASE WHEN i.age <= 30 THEN i.remaining ELSE 0 END) AS a30, SUM(CASE WHEN i.age BETWEEN 31 AND 60 THEN i.remaining ELSE 0 END) AS a60,
@@ -228,9 +234,9 @@ async function debt(db, { rep }) {
   return { as_of: asOf, total, rows };
 }
 
-async function invoices(db, { rep, store }) {
+async function invoices(db, { rep, chain, store }) {
   await ensureTables(db);
-  const asOf = (await meta(db)).debt_as_of || '', rc = repCond(rep);
+  const asOf = (await meta(db)).debt_as_of || '', rc = scope(rep, chain, DEBT_CHAIN);
   const rows = await db.all(`SELECT i.store_code, i.store_name, i.chain, i.invoice_no, i.po, i.inv_date, i.due_date, i.amount, i.remaining, i.age, CASE WHEN i.due_date < ? THEN 1 ELSE 0 END AS overdue
     FROM bi_invoices i LEFT JOIN bi_stores b ON b.store_code = i.store_code WHERE ${rc.sql} ${store ? 'AND i.store_code = ?' : ''} ORDER BY i.due_date, i.store_code`, [asOf, ...rc.args, ...(store ? [store] : [])]);
   return { as_of: asOf, rows };
@@ -274,4 +280,4 @@ async function sheets(db, type, q) {
   throw bad('Loại báo cáo không hợp lệ');
 }
 
-module.exports = { ensureTables, syncFacts, syncInvoices, sales, frequency, debt, invoices, sheets };
+module.exports = { ensureTables, syncFacts, syncInvoices, sales, frequency, debt, invoices, sheets, replaceStmts, metaStmt, addYm, isYm, nowYm, vn, bad, repCond, scope, CHAIN_OF_STORE };

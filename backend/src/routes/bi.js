@@ -9,6 +9,11 @@ const biLoop = require('../services/biLoop');
 const biInsights = require('../services/biInsights');
 const biSkuOps = require('../services/biSkuOps');
 const biReports = require('../services/biReports');
+const biReportsMore = require('../services/biReportsMore');
+const biOrders = require('../services/biOrders');
+
+const REPORTS = { ...biReportsMore, sales: biReports.sales, frequency: biReports.frequency, debt: biReports.debt, invoices: biReports.invoices };
+const REPORT_TYPES = ['sales', 'targets', 'orders', 'orderlines', 'skucover', 'frequency', 'delivery', 'debt', 'invoices'];
 
 const router = express.Router();
 const FU_PREFIX = '[BI nhắc đơn]';
@@ -81,9 +86,14 @@ router.get('/stores', authenticate, async (req, res) => {
     const reps = await biSales.repsMap(db);
     const debts = await biSales.debtByStore(db);
     await biLoop.ensureTables(db);
+    const cover = await biOrders.coverageCounts(db), notes = await biOrders.latestNotes(db);
     const contacts = await biLoop.contactCounts(db);
+    // ghi chú và đơn cũ chỉ mở cho người phụ trách điểm bán (cùng quy tắc với canEditStore)
+    const mine = canManage(req.user) || req.user.role === 'Telesale' ? null : await repOfUser(db, req.user) || '__nobody__';
+    const canOpen = (r) => !mine || r.owner_rep === mine;
     let data = rows.map(r => ({ ...bi.decorateStore(r), delivery: delivery.get(r.store_code) || null, sku: skuCounts.get(r.store_code) || null,
       rep_name: r.owner_rep ? reps.get(r.owner_rep) || r.owner_rep : null, contacts: contacts.get(r.store_code) || 0,
+      coverage: cover.get(r.store_code) || null, can_open: canOpen(r), last_note: canOpen(r) ? notes.get(r.store_code) || null : null,
       debt: debts.get(r.store_code) ? { total: debts.get(r.store_code).total, overdue: debts.get(r.store_code).overdue } : null }));
     const summary = { total: data.length, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0 };
     data.forEach(s => { summary[s.status]++; });
@@ -296,6 +306,34 @@ router.delete('/contacts/:id', authenticate, async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
+// Lựa chọn cho bộ lọc sale / hệ thống dùng chung các trang. Sale chỉ thấy hệ thống của điểm mình phụ trách.
+router.get('/filters', authenticate, async (req, res) => {
+  try {
+    const db = await prep();
+    const all = canManage(req.user) || req.query.all === '1';   // trang Nhịp đặt đơn cho mọi người xem tất cả điểm bán
+    const { rep } = all ? { rep: null } : await scopeRep(db, req);
+    const rows = await db.all(`SELECT chain, owner_rep, COUNT(*) AS n FROM bi_stores WHERE chain IS NOT NULL ${rep ? 'AND owner_rep = ?' : ''} GROUP BY chain, owner_rep ORDER BY chain`, rep ? [rep] : []);
+    const by = new Map();
+    for (const r of rows) { const c = by.get(r.chain) || { chain: r.chain, stores: 0, reps: {} }; c.stores += r.n; c.reps[r.owner_rep || '__none'] = r.n; by.set(r.chain, c); }
+    res.json({ chains: [...by.values()], reps: all ? [...await biSales.repsMap(db)].map(([code, name]) => ({ code, name })) : undefined });
+  } catch (err) { fail(res, err); }
+});
+
+// ── Lịch sử đơn theo PO + ghi chú điểm bán
+const storeGuard = (h) => async (req, res) => {
+  try {
+    const db = await prep();
+    if (!(await canEditStore(db, req.user, req.params.code))) return res.status(403).json({ message: 'Bạn không phụ trách điểm bán này' });
+    await h(db, req, res);
+  } catch (err) { fail(res, err); }
+};
+router.get('/stores/:code/orders', authenticate, storeGuard(async (db, req, res) => res.json(await biOrders.storeOrders(db, req.params.code))));
+router.get('/stores/:code/notes', authenticate, storeGuard(async (db, req, res) => res.json({ data: await biOrders.listNotes(db, req.params.code), results: biLoop.RESULTS })));
+router.post('/stores/:code/notes', authenticate, storeGuard(async (db, req, res) => res.status(201).json(await biOrders.addNote(db, req.params.code, req.body?.note, req.user.user_id))));
+router.delete('/notes/:id', authenticate, async (req, res) => {
+  try { const db = await prep(); await biOrders.deleteNote(db, req.params.id, req.user, canManage(req.user)); res.json({ message: 'Đã xóa' }); } catch (err) { fail(res, err); }
+});
+
 // ── Việc nhắc đơn
 // Sale: chỉ việc của điểm bán mình phụ trách. Telesale: của mình nếu đã liên kết sale BI, chưa liên kết thì xem tất cả. Admin/Manager: tất cả, lọc theo rep.
 async function scopeRep(db, req) {
@@ -309,7 +347,7 @@ router.get('/tasks', authenticate, async (req, res) => {
   try {
     const db = await prep();
     const scope = await scopeRep(db, req);
-    const data = await biLoop.listTasks(db, { ...scope, status: req.query.status || 'open', q: req.query.q || null });
+    const data = await biLoop.listTasks(db, { ...scope, status: req.query.status || 'open', q: req.query.q || null, chain: req.query.chain ? String(req.query.chain) : null });
     res.json({ data, results: biLoop.RESULTS, mine: scope.rep && scope.rep !== '__nobody__' ? scope.rep : null, quota: biLoop.DAILY_QUOTA });
   } catch (err) { fail(res, err); }
 });
@@ -320,7 +358,7 @@ router.get('/insights', authenticate, async (req, res) => {
     let rep = null;
     if (canManage(req.user)) rep = req.query.rep ? String(req.query.rep) : null;
     else { rep = await repOfUser(db, req.user); if (!rep) return res.json({ unlinked: true, insights: [], kpi: [] }); }
-    res.json(await biInsights.build(db, { rep }));
+    res.json(await biInsights.build(db, { rep, chain: req.query.chain ? String(req.query.chain) : null }));
   } catch (err) { fail(res, err); }
 });
 // SKU cần chào: sắp mất + chào thêm. Quyền xem giống Nhận định; ghi "đã chào" theo quyền với từng điểm bán.
@@ -331,7 +369,7 @@ router.get('/sku-ops', authenticate, async (req, res) => {
     if (canManage(req.user)) rep = req.query.rep ? String(req.query.rep) : null;
     else { rep = await repOfUser(db, req.user); if (!rep) return res.json({ unlinked: true, risk: [], add: [], chain_wide: [] }); }
     const reps = canManage(req.user) ? [...await biSales.repsMap(db)].map(([code, name]) => ({ code, name })) : undefined;
-    res.json({ ...await biSkuOps.list(db, { rep }), reps });
+    res.json({ ...await biSkuOps.list(db, { rep, chain: req.query.chain ? String(req.query.chain) : null }), reps });
   } catch (err) { fail(res, err); }
 });
 // Báo cáo BI. Sale/Telesale luôn bị giới hạn theo điểm bán của mình, dù gửi rep nào lên.
@@ -339,17 +377,17 @@ async function reportQuery(db, req) {
   const s = (k) => (typeof req.query[k] === 'string' && req.query[k] ? req.query[k] : null);
   const rep = canManage(req.user) ? s('rep') : await repOfUser(db, req.user);
   if (!rep && !canManage(req.user)) return null;
-  return { rep, month: s('month'), period: s('period'), group: s('group'), chain: s('chain'), store: s('store'), grp: s('grp') };
+  return { rep, month: s('month'), period: s('period'), group: s('group'), chain: s('chain'), store: s('store'), grp: s('grp'), po: s('po'), day: s('day') };
 }
 router.get('/reports/:type', authenticate, async (req, res) => {
   try {
     const { type } = req.params;
-    if (!['sales', 'frequency', 'debt', 'invoices'].includes(type)) return res.status(404).json({ message: 'Không có báo cáo này' });
+    if (!REPORT_TYPES.includes(type)) return res.status(404).json({ message: 'Không có báo cáo này' });
     const db = await prep();
     const q = await reportQuery(db, req);
     if (!q) return res.json({ unlinked: true, rows: [] });
     const reps = canManage(req.user) ? [...await biSales.repsMap(db)].map(([code, name]) => ({ code, name })) : undefined;
-    res.json({ ...await biReports[type](db, q), reps });
+    res.json({ ...await REPORTS[type](db, q), reps });
   } catch (err) { fail(res, err); }
 });
 router.get('/reports/:type/export', authenticate, async (req, res) => {
@@ -358,7 +396,7 @@ router.get('/reports/:type/export', authenticate, async (req, res) => {
     const q = await reportQuery(db, req);
     if (!q) return res.status(403).json({ message: 'Tài khoản chưa liên kết với sale trong BI' });
     const wb = new ExcelJS.Workbook();
-    for (const s of await biReports.sheets(db, req.params.type, q)) {
+    for (const s of await biReportsMore.sheets(db, req.params.type, q)) {
       const ws = wb.addWorksheet(s.name, { views: [{ state: 'frozen', ySplit: 2 }] });
       ws.addRow([s.note]).font = { italic: true, color: { argb: 'FF6B7280' } };
       const head = ws.addRow(s.cols.map(c => c[0]));

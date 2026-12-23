@@ -18,7 +18,7 @@ async function buildAccess(user, db) {
 router.get('/', authenticate, async (req, res) => {
   try {
     const db = await getDb();
-    const { status, sale_id, date_from, date_to, today_only, overdue } = req.query;
+    const { status, sale_id, date_from, date_to, today_only, overdue, chain } = req.query;
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 20;
     const todayStr = new Date().toISOString().split('T')[0];
@@ -33,17 +33,28 @@ router.get('/', authenticate, async (req, res) => {
     if (today_only === 'true') { conditions.push('f.follow_up_date = ?'); params.push(todayStr); }
     if (overdue === 'true') { conditions.push("f.follow_up_date < ? AND f.status = 'Quá hạn'"); params.push(todayStr); }
     if (status) { conditions.push('f.status = ?'); params.push(status); }
-    if (sale_id && req.user.role === 'Admin') { conditions.push('f.sale_id = ?'); params.push(sale_id); }
+    if (chain) { conditions.push('c.chain_system = ?'); params.push(chain); }
+    if (sale_id && (req.user.role === 'Admin' || req.user.role === 'Manager')) { conditions.push('f.sale_id = ?'); params.push(sale_id); }
     if (date_from) { conditions.push('f.follow_up_date >= ?'); params.push(date_from); }
     if (date_to) { conditions.push('f.follow_up_date <= ?'); params.push(date_to); }
 
     const where = conditions.join(' AND ');
     const offset = (page - 1) * limit;
-    const countRow = await db.get(`SELECT COUNT(*) as count FROM follow_ups f WHERE ${where}`, params);
+    const countRow = await db.get(`SELECT COUNT(*) as count FROM follow_ups f JOIN customers c ON f.customer_id = c.customer_id WHERE ${where}`, params);
     const rows = await db.all(`SELECT f.*, c.customer_name, c.phone, c.customer_code, u.full_name as sale_name
       FROM follow_ups f JOIN customers c ON f.customer_id = c.customer_id JOIN users u ON f.sale_id = u.user_id
       WHERE ${where} ORDER BY f.follow_up_date ASC LIMIT ? OFFSET ?`, [...params, limit, offset]);
     res.json({ data: rows, pagination: { total: countRow.count, page, limit, totalPages: Math.ceil(countRow.count / limit) } });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+// Các hệ thống đang có follow-up, trong phạm vi người dùng được xem
+router.get('/chains', authenticate, async (req, res) => {
+  try {
+    const db = await getDb();
+    const { where, params } = await buildAccess(req.user, db);
+    const rows = await db.all(`SELECT DISTINCT c.chain_system AS chain FROM follow_ups f JOIN customers c ON f.customer_id = c.customer_id WHERE ${where} AND c.chain_system IS NOT NULL AND c.chain_system <> '' ORDER BY c.chain_system`, params);
+    res.json({ data: rows.map(r => r.chain) });
   } catch (err) { res.status(500).json({ message: err.message }); }
 });
 

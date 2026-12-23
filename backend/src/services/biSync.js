@@ -64,6 +64,7 @@ function ensureTables() {
     try { await db.run('ALTER TABLE customers ADD COLUMN bi_channel TEXT'); } catch {}
     await biSales.ensureTables(db);
     await require('./biReports').ensureTables(db);
+    await require('./biOrders').ensureTables(db);
   })().catch(err => { ensured = null; throw err; });
   return ensured;
 }
@@ -241,6 +242,8 @@ SUMMARIZE(
     } catch (e) { message += ` Cảnh báo — chưa cập nhật được báo cáo doanh số (giữ số lần trước): ${e.message}`; }
     try { message += ` ${await reports.syncInvoices(db)} hóa đơn còn nợ.`; }
     catch (e) { message += ` Cảnh báo — chưa cập nhật được báo cáo công nợ (giữ số lần trước): ${e.message}`; }
+    try { const o = await require('./biOrders').syncOrders(db); message += ` Đơn theo PO: ${o.rows} dòng.`; }
+    catch (e) { message += ` Cảnh báo — chưa cập nhật được lịch sử đơn (giữ số lần trước): ${e.message}`; }
     // Đóng các việc nhắc đơn đã có đơn mới
     try {
       const closed = await require('./biLoop').reconcile(db);

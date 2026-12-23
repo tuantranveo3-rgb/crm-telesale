@@ -152,7 +152,7 @@ async function generate(db, { dry = false, includeStopped = false } = {}) {
 }
 
 /** Danh sách việc nhắc kèm điểm bán, SĐT, công nợ, gợi ý SKU. */
-async function listTasks(db, { rep, status, onlyUnassigned, q, limit = 300 }) {
+async function listTasks(db, { rep, status, onlyUnassigned, q, chain, limit = 300 }) {
   await ensureTables(db);
   await reconcile(db);
   const conds = [], params = [];
@@ -189,7 +189,9 @@ async function listTasks(db, { rep, status, onlyUnassigned, q, limit = 300 }) {
       used.set(k, n + 1); return true;
     });
   }
+  if (chain) rows = rows.filter(r => r.chain === chain);   // lọc sau khi chia hạn mức, để danh sách "Hôm nay" không đổi theo bộ lọc
   rows = rows.slice(0, limit);
+  const orders = require('./biOrders'), cover = await orders.coverageCounts(db), notes = await orders.latestNotes(db);
   const codes = [...new Set(rows.map(r => r.store_code))];
   const debts = await biSales.debtByStore(db);
   const reps = await biSales.repsMap(db);
@@ -212,6 +214,7 @@ async function listTasks(db, { rep, status, onlyUnassigned, q, limit = 300 }) {
       ...r, rep_name: r.owner_rep ? reps.get(r.owner_rep) || r.owner_rep : null,
       contacts: contacts.get(r.store_code) || [],
       debt: d ? { total: d.total, overdue: d.overdue, max_age: d.max_age } : null,
+      coverage: cover.get(r.store_code) || null, last_note: notes.get(r.store_code) || null,
       hints, debt_first: !!(d && d.overdue > r.avg_order && d.overdue > 0),
     });
   }
