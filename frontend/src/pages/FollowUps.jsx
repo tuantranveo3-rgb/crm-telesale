@@ -15,7 +15,7 @@ export default function FollowUps() {
 
   const initOverdue = searchParams.get('overdue') === 'true';
   const [filters, setFilters] = useState({
-    status: '', sale_id: '', date_from: '', date_to: '',
+    status: '', sale_id: '', chain: '', date_from: '', date_to: '',
     today_only: !initOverdue ? 'true' : '',
     overdue: initOverdue ? 'true' : '',
     page: 1, limit: 20
@@ -24,6 +24,8 @@ export default function FollowUps() {
 
   const { data, isLoading } = useQuery({ queryKey: ['follow-ups', filters], queryFn: () => followUpsApi.list(filters) });
   const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: usersApi.list, enabled: canManage });
+
+  const { data: chains } = useQuery({ queryKey: ['follow-chains'], queryFn: followUpsApi.chains });
 
   const mutUpdate = useMutation({
     mutationFn: ({ id, data }) => followUpsApi.update(id, data),
@@ -79,6 +81,10 @@ export default function FollowUps() {
               {sales.map(u => <option key={u.user_id} value={u.user_id}>{u.full_name}</option>)}
             </select>
           )}
+          <select className="input" aria-label="Lọc theo hệ thống" value={filters.chain} onChange={e => setFilter('chain', e.target.value)}>
+            <option value="">Tất cả hệ thống</option>
+            {(chains?.data || []).map(c => <option key={c}>{c}</option>)}
+          </select>
           {activeView === 'all' && (
             <>
               <input type="date" className="input" value={filters.date_from} onChange={e => setFilter('date_from', e.target.value)} />

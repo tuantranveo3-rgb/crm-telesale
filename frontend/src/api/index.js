@@ -91,6 +91,7 @@ export const callLogsApi = {
 };
 
 export const followUpsApi = {
+  chains: () => api.get('/follow-ups/chains'),
   list: (params) => api.get('/follow-ups', { params }),
   create: (data) => api.post('/follow-ups', data),
   update: (id, data) => api.put(`/follow-ups/${id}`, data),
@@ -144,8 +145,13 @@ export const biApi = {
   addContact: (code, data) => api.post(`/bi/stores/${encodeURIComponent(code)}/contacts`, data),
   updateContact: (id, data) => api.put(`/bi/contacts/${id}`, data),
   deleteContact: (id) => api.delete(`/bi/contacts/${id}`),
-  insights: (rep) => api.get('/bi/insights', { params: { rep } }),
-  skuOps: (rep) => api.get('/bi/sku-ops', { params: { rep } }),
+  filters: (all) => api.get('/bi/filters', { params: { all: all ? 1 : undefined } }),
+  storeOrders: (code) => api.get(`/bi/stores/${encodeURIComponent(code)}/orders`),
+  notes: (code) => api.get(`/bi/stores/${encodeURIComponent(code)}/notes`),
+  addNote: (code, note) => api.post(`/bi/stores/${encodeURIComponent(code)}/notes`, { note }),
+  deleteNote: (id) => api.delete(`/bi/notes/${id}`),
+  insights: (params) => api.get('/bi/insights', { params }),
+  skuOps: (params) => api.get('/bi/sku-ops', { params }),
   report: (type, params) => api.get(`/bi/reports/${type}`, { params }),
   exportReport: (type, params) => downloadBlob(`${BASE_URL}/bi/reports/${type}/export?${new URLSearchParams(Object.entries(params).filter(([, v]) => v))}`, `bao_cao_${type}.xlsx`),
   offerSku: (store_code, sku) => api.post('/bi/sku-ops/offer', { store_code, sku }),

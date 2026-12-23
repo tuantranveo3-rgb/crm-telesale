@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { biApi } from '../api';
-import { useAuth } from '../context/AuthContext';
+import StoreFilters from '../components/StoreFilters';
 import { formatDate, formatShortMoney } from '../utils/constants';
 
 const PAGE = 20;
@@ -33,12 +33,11 @@ function SkuLine({ store, k, tab }) {
 }
 
 export default function SkuOps() {
-  const { canManage } = useAuth();
   const [tab, setTab] = useState('risk');
-  const [rep, setRep] = useState('');
+  const [f, setF] = useState({ rep: '', chain: '' });
   const [q, setQ] = useState('');
   const [limit, setLimit] = useState(PAGE);
-  const { data: d, isLoading, error } = useQuery({ queryKey: ['bi-sku-ops', rep], queryFn: () => biApi.skuOps(rep || undefined), placeholderData: p => p });
+  const { data: d, isLoading, error } = useQuery({ queryKey: ['bi-sku-ops', f], queryFn: () => biApi.skuOps({ rep: f.rep || undefined, chain: f.chain || undefined }), placeholderData: p => p });
   const pick = (f) => { f(); setLimit(PAGE); };
   const s = q.trim().toLowerCase();
   const rows = (d?.[tab] || []).filter(r => !s || `${r.store_name} ${r.store_code} ${r.chain} ${r.skus.map(k => k.sku).join(' ')}`.toLowerCase().includes(s));
@@ -46,14 +45,12 @@ export default function SkuOps() {
 
   return (
     <div className="space-y-4">
-      <div className="page-header">
+      <div className="page-header flex-wrap gap-2">
         <div>
           <h1 className="page-title">🧩 SKU cần chào</h1>
           {d?.as_of && <p className="text-xs text-gray-500 mt-1">Số liệu BI đến ngày {formatDate(d.as_of)}. Giá trị là doanh thu ước tính mỗi quý.</p>}
         </div>
-        {canManage && <select className="input w-auto" value={rep} onChange={e => pick(() => setRep(e.target.value))}>
-          <option value="">Tất cả sale</option>{(d?.reps || []).map(r => <option key={r.code} value={r.code}>{r.name}</option>)}
-        </select>}
+        <div className="flex flex-wrap gap-2"><StoreFilters value={f} onChange={v => pick(() => setF(v))} /></div>
       </div>
 
       {isLoading ? <p className="text-sm text-gray-400">Đang tải...</p>

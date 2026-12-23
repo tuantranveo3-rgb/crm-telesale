@@ -8,6 +8,8 @@ import BiStoreTable from '../components/BiStoreTable';
 import StoreContactsModal from '../components/StoreContactsModal';
 import Modal from '../components/common/Modal';
 import { StoreSkuPanel } from '../components/SkuPanels';
+import StoreFilters from '../components/StoreFilters';
+import { StoreNotes, OrderHistory } from '../components/StoreOrders';
 import { BI_STATUSES, BI_STATUS_COLORS, formatDate, formatDateTime } from '../utils/constants';
 
 const PAGE_SIZE = 50;
@@ -22,16 +24,16 @@ export default function OrderRhythm() {
   const [rep, setRep] = useState('');
   const [contactStore, setContactStore] = useState(null);
   const [skuStore, setSkuStore] = useState(null);
+  const [histStore, setHistStore] = useState(null);
 
   const { data: st } = useQuery({ queryKey: ['bi-status'], queryFn: biApi.status, refetchInterval: (query) => (query.state.data?.running ? 3000 : false) });
   const { data: rem } = useQuery({ queryKey: ['bi-tasks-summary'], queryFn: biApi.tasksSummary, retry: false });
-  const { data: channels } = useQuery({ queryKey: ['bi-channels'], queryFn: biApi.channels });
   const { data, isLoading } = useQuery({
     queryKey: ['bi-stores', channel, q, rep],
     queryFn: () => biApi.stores({ channel: channel || undefined, q: q || undefined, rep: rep || undefined }),
   });
 
-  const refreshAll = () => { qc.invalidateQueries({ queryKey: ['bi-status'] }); qc.invalidateQueries({ queryKey: ['bi-channels'] }); qc.invalidateQueries({ queryKey: ['bi-stores'] }); };
+  const refreshAll = () => { qc.invalidateQueries({ queryKey: ['bi-status'] }); ['bi-filters', 'bi-tasks', 'bi-orders', 'bi-report', 'bi-insights', 'bi-sku-ops'].forEach(k => qc.invalidateQueries({ queryKey: [k] })); qc.invalidateQueries({ queryKey: ['bi-stores'] }); };
 
   const mutSync = useMutation({
     mutationFn: biApi.sync,
@@ -131,17 +133,9 @@ export default function OrderRhythm() {
       </div>
 
       <div className="card">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-          <select className="input" value={channel} onChange={e => { setChannel(e.target.value); setPage(1); }}>
-            <option value="">Tất cả chuỗi ({channels?.data?.length || 0})</option>
-            {channels?.data?.map(c => <option key={c.channel} value={c.channel}>{c.channel} — {c.stores} điểm{c['Trễ đơn'] + c['Ngưng đặt'] > 0 ? ` (${c['Trễ đơn']} trễ, ${c['Ngưng đặt']} ngưng)` : ''}</option>)}
-          </select>
-          <select className="input" value={rep} onChange={e => { setRep(e.target.value); setPage(1); }}>
-            <option value="">Tất cả sale</option>
-            <option value="__none">(Chưa gán sale)</option>
-            {data?.reps?.map(r => <option key={r.code} value={r.code}>{r.name}</option>)}
-          </select>
-          <input className="input" placeholder="Tìm tên / mã điểm bán..." value={q} onChange={e => { setQ(e.target.value); setPage(1); }} />
+        <div className="flex flex-wrap items-center gap-2">
+          <StoreFilters all value={{ rep, chain: channel }} onChange={v => { setRep(v.rep); setChannel(v.chain); setPage(1); }} />
+          <input className="input w-full sm:w-56" placeholder="Tìm tên / mã điểm bán..." value={q} onChange={e => { setQ(e.target.value); setPage(1); }} />
           <div className="text-xs text-gray-500 flex items-center">
             Đến hạn = đã qua ≥90% chu kỳ · Trễ đơn = quá 1,5 chu kỳ · Ngưng đặt = quá 4 chu kỳ (tối thiểu 90 ngày)
           </div>
@@ -152,7 +146,7 @@ export default function OrderRhythm() {
         <div className="flex items-center justify-center h-40"><div className="w-8 h-8 border-4 border-primary-600 border-t-transparent rounded-full animate-spin" /></div>
       ) : (
         <>
-          <BiStoreTable stores={pageRows} reps={canManage ? data?.reps : undefined} onAssign={canManage ? handleAssign : undefined} onContacts={setContactStore} onPickSku={setSkuStore} />
+          <BiStoreTable stores={pageRows} reps={canManage ? data?.reps : undefined} onAssign={canManage ? handleAssign : undefined} onContacts={setContactStore} onPickSku={setSkuStore} onHistory={setHistStore} />
           {totalPages > 1 && (
             <div className="flex items-center justify-between text-sm text-gray-600">
               <span>{filtered.length} điểm bán · trang {page}/{totalPages}</span>
@@ -164,6 +158,9 @@ export default function OrderRhythm() {
           )}
         </>
       )}
+      <Modal open={!!histStore} onClose={() => setHistStore(null)} title={histStore ? `Ghi chú và đơn cũ: ${histStore.store_name}` : ''} size="xl">
+        {histStore && <div className="space-y-4"><StoreNotes code={histStore.store_code} /><OrderHistory code={histStore.store_code} /></div>}
+      </Modal>
       <Modal open={!!skuStore} onClose={() => setSkuStore(null)} title={skuStore ? `SKU — ${skuStore.store_name}` : ""} size="xl">
         {skuStore && <StoreSkuPanel store={skuStore} onClose={() => setSkuStore(null)} />}
       </Modal>
