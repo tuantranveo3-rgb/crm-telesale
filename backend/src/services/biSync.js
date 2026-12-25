@@ -65,6 +65,7 @@ function ensureTables() {
     await biSales.ensureTables(db);
     await require('./biReports').ensureTables(db);
     await require('./biOrders').ensureTables(db);
+    await require('./biClosures').ensureTables(db);
   })().catch(err => { ensured = null; throw err; });
   return ensured;
 }
@@ -218,6 +219,13 @@ SUMMARIZE(
     await bulk(db, 'INSERT INTO bi_store_day (store_code, day, revenue) VALUES (?,?,?)', dayRows);
 
     let message = `Đồng bộ ${n} điểm bán từ ${rows.length} dòng chứng từ.`;
+    try {
+      const closures = require('./biClosures');
+      await require('./biLoop').ensureTables(db);
+      await closures.applyFlags(db);   // điểm bị xóa rồi thêm lại từ BI chưa có dấu ngừng
+      const back = await closures.refresh(db);
+      if (back) message += ` ${back} điểm bán đã ngừng được mở lại.`;
+    } catch (e) { message += ` Cảnh báo — chưa cập nhật được điểm bán ngừng hoạt động: ${e.message}`; }
     // Vận đơn giao hàng: lỗi ở đây không làm hỏng phần điểm bán đã đồng bộ
     try {
       const sh = await syncShipments(db);
@@ -455,10 +463,12 @@ function decorateStore(row, now = todayMs()) {
   let monthly = [];
   try { monthly = JSON.parse(row.monthly_json || '[]'); } catch {}
   const { monthly_json, ...rest } = row;
-  return { ...rest, ...d, trend_pct: trend, monthly };
+  // điểm đã duyệt ngừng: không còn nhịp để nói đến hạn hay trễ
+  const closed = row.closed_id ? { status: 'Ngừng hoạt động', expected_next: null, overdue_ratio: null, days_overdue: 0 } : null;
+  return { ...rest, ...d, ...closed, trend_pct: trend, monthly };
 }
 
-const STATUS_ORDER = { 'Ngưng đặt': 0, 'Trễ đơn': 1, 'Đến hạn': 2, 'Ít dữ liệu': 3, 'Đúng nhịp': 4 };
+const STATUS_ORDER = { 'Ngưng đặt': 0, 'Trễ đơn': 1, 'Đến hạn': 2, 'Ít dữ liệu': 3, 'Đúng nhịp': 4, 'Ngừng hoạt động': 5 };
 // Cùng trạng thái → điểm doanh thu lớn lên trước (nhắc điểm quan trọng trước), rồi tới số ngày trễ
 const sortStores = (a, b) => (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) || (b.revenue_12m - a.revenue_12m) || ((b.days_overdue || 0) - (a.days_overdue || 0));
 

@@ -11,6 +11,7 @@ const biSkuOps = require('../services/biSkuOps');
 const biReports = require('../services/biReports');
 const biReportsMore = require('../services/biReportsMore');
 const biOrders = require('../services/biOrders');
+const biClosures = require('../services/biClosures');
 
 const REPORTS = { ...biReportsMore, sales: biReports.sales, frequency: biReports.frequency, debt: biReports.debt, invoices: biReports.invoices };
 const REPORT_TYPES = ['sales', 'targets', 'orders', 'orderlines', 'skucover', 'frequency', 'delivery', 'debt', 'invoices'];
@@ -61,7 +62,7 @@ router.get('/channels', authenticate, async (req, res) => {
     const map = new Map();
     for (const s of rows) {
       const k = s.chain || '(không rõ)';
-      if (!map.has(k)) map.set(k, { channel: k, stores: 0, revenue_12m: 0, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0 });
+      if (!map.has(k)) map.set(k, { channel: k, stores: 0, revenue_12m: 0, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0, 'Ngừng hoạt động': 0 });
       const c = map.get(k);
       c.stores++; c.revenue_12m += s.revenue_12m || 0; c[s.status]++;
     }
@@ -87,19 +88,20 @@ router.get('/stores', authenticate, async (req, res) => {
     const debts = await biSales.debtByStore(db);
     await biLoop.ensureTables(db);
     const cover = await biOrders.coverageCounts(db), notes = await biOrders.latestNotes(db);
-    const contacts = await biLoop.contactCounts(db);
+    const contacts = await biLoop.contactCounts(db), closures = await biClosures.activeMap(db);
     // ghi chú và đơn cũ chỉ mở cho người phụ trách điểm bán (cùng quy tắc với canEditStore)
     const mine = canManage(req.user) || req.user.role === 'Telesale' ? null : await repOfUser(db, req.user) || '__nobody__';
     const canOpen = (r) => !mine || r.owner_rep === mine;
+    const closureOf = (c, open) => (c ? { ...c, note: open ? c.note : null } : null);
     let data = rows.map(r => ({ ...bi.decorateStore(r), delivery: delivery.get(r.store_code) || null, sku: skuCounts.get(r.store_code) || null,
       rep_name: r.owner_rep ? reps.get(r.owner_rep) || r.owner_rep : null, contacts: contacts.get(r.store_code) || 0,
-      coverage: cover.get(r.store_code) || null, can_open: canOpen(r), last_note: canOpen(r) ? notes.get(r.store_code) || null : null,
+      coverage: cover.get(r.store_code) || null, can_open: canOpen(r), closure: closureOf(closures.get(r.store_code), canOpen(r)), last_note: canOpen(r) ? notes.get(r.store_code) || null : null,
       debt: debts.get(r.store_code) ? { total: debts.get(r.store_code).total, overdue: debts.get(r.store_code).overdue } : null }));
-    const summary = { total: data.length, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0 };
+    const summary = { total: data.length, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0, 'Ngừng hoạt động': 0 };
     data.forEach(s => { summary[s.status]++; });
     if (status) data = data.filter(s => s.status === status);
     data.sort(bi.sortStores);
-    res.json({ data, summary, reps: [...reps].map(([code, name]) => ({ code, name })), delivery_as_of: asOf, delivery_window_days: bi.DELIVERY_WINDOW_DAYS });
+    res.json({ data, summary, close_reasons: biClosures.REASONS, reps: [...reps].map(([code, name]) => ({ code, name })), delivery_as_of: asOf, delivery_window_days: bi.DELIVERY_WINDOW_DAYS });
   } catch (err) { res.status(500).json({ message: err.message }); }
 });
 
@@ -119,7 +121,7 @@ router.get('/customers/:id', authenticate, async (req, res) => {
       const skuCounts = await biSales.skuCountsByStore(db);
       stores = rows.map(r => ({ ...bi.decorateStore(r), delivery: delivery.get(r.store_code) || null, sku: skuCounts.get(r.store_code) || null })).sort(bi.sortStores);
     }
-    const summary = { total: stores.length, revenue_12m: 0, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0 };
+    const summary = { total: stores.length, revenue_12m: 0, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0, 'Ngừng hoạt động': 0 };
     stores.forEach(s => { summary[s.status]++; summary.revenue_12m += s.revenue_12m || 0; });
     const { summary: delivery_summary } = await bi.deliveryByChains(db, channels);
     res.json({ chain_system: c.chain_system, bi_channel: c.bi_channel, channels, linked_by, known_channels: known, summary, stores,
@@ -348,9 +350,24 @@ router.get('/tasks', authenticate, async (req, res) => {
     const db = await prep();
     const scope = await scopeRep(db, req);
     const data = await biLoop.listTasks(db, { ...scope, status: req.query.status || 'open', q: req.query.q || null, chain: req.query.chain ? String(req.query.chain) : null });
-    res.json({ data, results: biLoop.RESULTS, mine: scope.rep && scope.rep !== '__nobody__' ? scope.rep : null, quota: biLoop.DAILY_QUOTA });
+    res.json({ data, results: biLoop.RESULTS, close_reasons: biClosures.REASONS, mine: scope.rep && scope.rep !== '__nobody__' ? scope.rep : null, quota: biLoop.DAILY_QUOTA });
   } catch (err) { fail(res, err); }
 });
+// ── Điểm bán ngừng hoạt động: người phụ trách đề xuất, Manager/Admin duyệt
+router.get('/closures', authenticate, async (req, res) => {
+  try {
+    const db = await prep(), scope = await scopeRep(db, req);
+    res.json({ unlinked: scope.rep === '__nobody__' || undefined, ...await biClosures.overview(db, { ...scope, chain: req.query.chain ? String(req.query.chain) : null, q: req.query.q ? String(req.query.q) : null }) });
+  } catch (err) { fail(res, err); }
+});
+router.post('/stores/:code/closure', authenticate, storeGuard(async (db, req, res) => res.status(201).json(await biClosures.request(db, req.params.code, req.body || {}, req.user, canManage(req.user)))));
+router.post('/stores/:code/keep', authenticate, storeGuard(async (db, req, res) => res.status(201).json(await biClosures.keep(db, req.params.code, req.body?.note, req.user))));
+const closureAct = (h) => async (req, res) => { try { res.json(await h(await prep(), req)); } catch (err) { fail(res, err); } };
+router.post('/closures/:id/approve', authenticate, authorize('Admin', 'Manager'), closureAct((db, req) => biClosures.decide(db, req.params.id, true, req.body?.note, req.user)));
+router.post('/closures/:id/reject', authenticate, authorize('Admin', 'Manager'), closureAct((db, req) => biClosures.decide(db, req.params.id, false, req.body?.note, req.user)));
+router.post('/closures/:id/reopen', authenticate, authorize('Admin', 'Manager'), closureAct((db, req) => biClosures.reopen(db, req.params.id, req.user)));
+router.post('/closures/:id/cancel', authenticate, closureAct((db, req) => biClosures.cancel(db, req.params.id, req.user, canManage(req.user))));
+
 // Nhận định: Sale/Telesale chỉ thấy điểm bán của mình; tài khoản chưa liên kết sale BI thì không có dữ liệu.
 router.get('/insights', authenticate, async (req, res) => {
   try {
@@ -453,7 +470,7 @@ router.post('/tasks/:id/log', authenticate, async (req, res) => {
   try {
     const db = await prep();
     await taskGuard(db, req, req.params.id);
-    res.json(await biLoop.logResult(db, req.params.id, req.user.user_id, req.body || {}));
+    res.json(await biLoop.logResult(db, req.params.id, req.user, req.body || {}, canManage(req.user)));
   } catch (err) { fail(res, err); }
 });
 router.post('/tasks/:id/dismiss', authenticate, async (req, res) => {

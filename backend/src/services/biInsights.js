@@ -111,6 +111,7 @@ async function build(db, { rep = null, chain = null } = {}) {
   const falling = chainRows.filter(c => c.delta < 0 && c.prev > 0 && c.cur < c.prev * 0.95).sort((a, b) => a.delta - b.delta).slice(0, 3);
   for (const c of falling) {
     const down = c.list.filter(s => s.delta < 0).sort((a, b) => a.delta - b.delta);
+    const gone = down.filter(s => s.closed_id);
     const sk = new Map();
     for (const r of skuRows) {
       if (inScope.get(r.store_code).chain !== c.chain || !(r.qty_12m > 0)) continue;
@@ -120,6 +121,7 @@ async function build(db, { rep = null, chain = null } = {}) {
     add({ id: `chain_${c.chain}`, type: 'risk', impact: -c.delta, title: `Chuỗi ${c.chain} giảm ${money(c.delta)} (${pct(c.cur, c.prev)}%)`,
       causes: [
         `${down.length}/${c.list.length} điểm bán giảm. Nhiều nhất: ${down.slice(0, 3).map(s => `${s.store_name} (−${money(s.delta)})`).join('; ')}.`,
+        ...(gone.length ? [`${gone.length} điểm trong số này đã ngừng hoạt động, chiếm ${money(sum(gone, s => s.delta))} phần giảm.`] : []),
         ...(c.cur < c.prev * CHAIN_WARN ? ['Cảnh báo sớm: trước đây 45% chuỗi giảm trên 15% vẫn chưa hồi sau 3 tháng (chuỗi ổn định: 25%).'] : []),
         ...(skDown.length ? [`SKU giảm nhiều nhất 90 ngày qua (ước tính): ${skDown.map(([k, v]) => `${k} (−${money(v)})`).join(', ')}.`] : []),
       ],
@@ -140,7 +142,7 @@ async function build(db, { rep = null, chain = null } = {}) {
 
   // ── 5) Điểm bán chưa có sale (chỉ quản lý xem toàn bộ)
   if (!rep || none) {
-    const un = stores.filter(s => !s.owner_rep && s.cur > 0).sort((a, b) => b.cur - a.cur);
+    const un = stores.filter(s => !s.closed_id && !s.owner_rep && s.cur > 0).sort((a, b) => b.cur - a.cur);
     if (un.length) add({ id: 'unassigned', type: 'risk', impact: sum(un, s => s.cur), title: `${un.length} điểm bán chưa có sale phụ trách, doanh thu ${span(curM)} là ${money(sum(un, s => s.cur))}`,
       causes: [`Lớn nhất: ${un.slice(0, 3).map(s => `${s.store_name} (${money(s.cur)})`).join('; ')}.`], action: 'Gán sale ở trang Nhịp đặt đơn (lọc "Chưa gán sale").', formula: `Doanh thu ${span(curM)}.`,
       columns: 'delta', rows: un.slice(0, ROWS).map(row), link: '/order-rhythm', care: false });
@@ -163,7 +165,7 @@ async function build(db, { rep = null, chain = null } = {}) {
     action: 'Chào các SKU này khi gọi nhắc đơn, rồi bấm "Đã chào" để CRM theo dõi kết quả.', formula: 'Theo mức bán giữa của các điểm cùng chuỗi và cỡ của điểm này, lấy số thấp hơn. Trước đây số thật thường cao hơn ước tính.', columns: 'sku_store', rows: easy.slice(0, ROWS), link: '/sku-ops', care: false });
 
   // ── 7) Thiếu SĐT ở điểm lớn: chặn cả vòng nhắc đơn
-  const big = stores.filter(s => s.cls === 'A'), noPhone = big.filter(s => !s.phones).sort((a, b) => b.revenue_12m - a.revenue_12m);
+  const big = stores.filter(s => !s.closed_id && s.cls === 'A'), noPhone = big.filter(s => !s.phones).sort((a, b) => b.revenue_12m - a.revenue_12m);
   const blockers = noPhone.length ? [{ id: 'no_phone', title: `${noPhone.length}/${big.length} điểm bán hạng A chưa có SĐT, sale chưa gọi được từ CRM`, rows: noPhone.slice(0, ROWS).map(row), columns: 'phone' }] : [];
 
   // ── KPI: dự báo cuối tháng theo nhịp doanh thu thật trong tháng (đơn MT dồn về đầu tháng nên không chia đều theo ngày)
@@ -183,7 +185,7 @@ async function build(db, { rep = null, chain = null } = {}) {
   // điểm bán còn thiếu nhiều nhất so với chỉ tiêu tháng này
   const tgt = new Map((await db.all('SELECT store_code, target FROM bi_store_targets WHERE ym = ?', [curYm])).map(r => [r.store_code, r.target]));
   const mtd = new Map((await db.all('SELECT store_code, SUM(revenue) AS v FROM bi_store_month WHERE ym = ? GROUP BY store_code', [curYm])).map(r => [r.store_code, r.v]));
-  const short = stores.filter(s => tgt.get(s.store_code) > 0).map(s => ({ s, gap: Math.round(tgt.get(s.store_code) - (mtd.get(s.store_code) || 0)) })).filter(x => x.gap > 0).sort((a, b) => b.gap - a.gap);
+  const short = stores.filter(s => !s.closed_id && tgt.get(s.store_code) > 0).map(s => ({ s, gap: Math.round(tgt.get(s.store_code) - (mtd.get(s.store_code) || 0)) })).filter(x => x.gap > 0).sort((a, b) => b.gap - a.gap);
   // chỉ tiêu và ước tính tính theo sale, không tách được theo hệ thống
   const kpi = chain ? [] : (await biSales.saleKpi(db, curYm)).data.filter(k => repIs(k.rep) && (k.revenue_month || k.target)).map(k => {
     const real = k.target_source === 'bi' ? k.target : null;

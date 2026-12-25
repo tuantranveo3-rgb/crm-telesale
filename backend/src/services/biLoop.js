@@ -3,6 +3,7 @@
 
 const biSync = require('./biSync');
 const biSales = require('./biSales');
+const biClosures = require('./biClosures');
 const { bulk } = require('./dbBulk');
 
 const OPEN = ['Mới', 'Đã liên hệ'];
@@ -13,6 +14,7 @@ const RESULTS = {
   goi_lai: 'Hẹn gọi lại',
   khong_nghe: 'Không liên lạc được',
   tu_choi: 'Từ chối / ngưng nhập',
+  dong_cua: 'Điểm bán đã ngừng hoạt động',
 };
 const REMIND_STATUSES = ['Đến hạn', 'Trễ đơn'];
 const vnDay = (ms) => new Date(ms + 7 * 3600_000).toISOString().slice(0, 10);   // ngày theo giờ Việt Nam (server chạy giờ UTC)
@@ -115,6 +117,7 @@ function httpErr(status, message) { const e = new Error(message); e.status = sta
 /** Đóng các việc nhắc mà BI đã ghi nhận đơn mới sau ngày nhắc → "Đã ra đơn". Chạy sau mỗi lần đồng bộ và khi mở danh sách. */
 async function reconcile(db) {
   await ensureTables(db);
+  await biClosures.refresh(db);
   const rows = await db.all(`SELECT r.id, r.created_date, r.last_order_at_create, s.last_order FROM bi_reminders r JOIN bi_stores s ON s.store_code = r.store_code
     WHERE r.status IN ('Mới','Đã liên hệ') AND COALESCE(r.kind,'nhac') = 'nhac' AND s.last_order > COALESCE(r.last_order_at_create,'')`);
   const open = rows.filter(r => r.last_order >= r.created_date);
@@ -142,13 +145,14 @@ async function generate(db, { dry = false, includeStopped = false } = {}) {
   const openSet = new Set((await db.all("SELECT store_code FROM bi_reminders WHERE status IN ('Mới','Đã liên hệ') AND COALESCE(kind,'nhac') = 'nhac'")).map(r => r.store_code));
   const debts = await biSales.debtByStore(db);
   const { map: delivery } = await biSync.deliveryByStore(db);
-  const fresh = stores.filter(s => !openSet.has(s.store_code));
+  const closing = await biClosures.activeMap(db);   // đang chờ duyệt ngừng: đợi quản lý quyết, chưa giao thêm việc
+  const fresh = stores.filter(s => !openSet.has(s.store_code) && !closing.has(s.store_code));
   const rows = fresh.map(s => {
     const d = delivery.get(s.store_code);
     return [s.store_code, s.owner_rep || null, today(), 'Mới', reasonOf(s, debts.get(s.store_code), d ? { late: (d.late_carrier || 0) + (d.late_internal || 0) } : null), s.days_overdue || 0, s.last_order ? String(s.last_order).slice(0, 10) : null];
   });
   if (!dry) await bulk(db, 'INSERT INTO bi_reminders (store_code, rep, created_date, status, reason, days_overdue, last_order_at_create) VALUES (?,?,?,?,?,?,?)', rows, { repeatable: false });
-  return { dry, candidates: stores.length, created: rows.length, already_open: stores.length - rows.length, no_owner: rows.filter(r => !r[1]).length };
+  return { dry, candidates: stores.length, created: rows.length, already_open: stores.filter(s => openSet.has(s.store_code)).length, no_owner: rows.filter(r => !r[1]).length };
 }
 
 /** Danh sách việc nhắc kèm điểm bán, SĐT, công nợ, gợi ý SKU. */
@@ -191,7 +195,7 @@ async function listTasks(db, { rep, status, onlyUnassigned, q, chain, limit = 30
   }
   if (chain) rows = rows.filter(r => r.chain === chain);   // lọc sau khi chia hạn mức, để danh sách "Hôm nay" không đổi theo bộ lọc
   rows = rows.slice(0, limit);
-  const orders = require('./biOrders'), cover = await orders.coverageCounts(db), notes = await orders.latestNotes(db);
+  const orders = require('./biOrders'), cover = await orders.coverageCounts(db), notes = await orders.latestNotes(db), closing = await biClosures.activeMap(db);
   const codes = [...new Set(rows.map(r => r.store_code))];
   const debts = await biSales.debtByStore(db);
   const reps = await biSales.repsMap(db);
@@ -214,7 +218,7 @@ async function listTasks(db, { rep, status, onlyUnassigned, q, chain, limit = 30
       ...r, rep_name: r.owner_rep ? reps.get(r.owner_rep) || r.owner_rep : null,
       contacts: contacts.get(r.store_code) || [],
       debt: d ? { total: d.total, overdue: d.overdue, max_age: d.max_age } : null,
-      coverage: cover.get(r.store_code) || null, last_note: notes.get(r.store_code) || null,
+      coverage: cover.get(r.store_code) || null, last_note: notes.get(r.store_code) || null, closure: closing.get(r.store_code) || null,
       hints, debt_first: !!(d && d.overdue > r.avg_order && d.overdue > 0),
     });
   }
@@ -222,13 +226,17 @@ async function listTasks(db, { rep, status, onlyUnassigned, q, chain, limit = 30
 }
 
 /** Ghi kết quả gọi cho 1 việc nhắc. */
-async function logResult(db, id, userId, { result, note, callback_date }) {
+async function logResult(db, id, user, { result, note, callback_date, closure }, canManage) {
+  const userId = user.user_id;
   const r = await db.get('SELECT * FROM bi_reminders WHERE id = ?', [id]);
   if (!r) throw httpErr(404, 'Không tìm thấy việc nhắc');
   if (!RESULTS[result]) throw httpErr(400, 'Kết quả không hợp lệ');
   if (result === 'goi_lai' && !callback_date) throw httpErr(400, 'Cần chọn ngày hẹn gọi lại');
+  // báo điểm đã ngừng = gửi đề xuất (quản lý ghi thì có hiệu lực ngay); điểm đang chờ duyệt rồi thì chỉ đóng việc
+  if (result === 'dong_cua' && (canManage || !(await biClosures.activeMap(db)).has(r.store_code)))
+    await biClosures.request(db, r.store_code, { ...closure, note }, user, canManage);
   // việc chăm sóc không chờ đơn mới để tự đóng → đóng ngay khi đã gọi (trừ hẹn gọi lại / chưa liên lạc được)
-  const closing = ['chua_can', 'tu_choi'].includes(result) || (r.kind === 'cham_soc' && !['goi_lai', 'khong_nghe'].includes(result));
+  const closing = ['chua_can', 'tu_choi', 'dong_cua'].includes(result) || (r.kind === 'cham_soc' && !['goi_lai', 'khong_nghe'].includes(result));
   const status = closing ? 'Đã đóng' : 'Đã liên hệ';
   await db.run('UPDATE bi_reminders SET status=?, result=?, note=?, callback_date=?, contacted_at=?, contacted_by=?, closed_at=? WHERE id=?',
     [status, result, (note || '').trim() || null, callback_date || null, new Date().toISOString(), userId, closing ? new Date().toISOString() : null, id]);
@@ -292,6 +300,7 @@ async function summary(db, { rep, onlyUnassigned = false, withPending = false } 
   const out = { open: rows.length, fresh: rows.filter(r => r.status === 'Mới').length,
     callback_due: rows.filter(r => r.callback_date && r.callback_date <= t).length, no_phone: rows.filter(r => !r.ph).length };
   if (withPending) out.pending = (await generate(db, { dry: true })).created;
+  if (withPending) out.closures_pending = await biClosures.pendingCount(db);
   return out;
 }
 
@@ -301,7 +310,7 @@ async function createCareTasks(db, codes, reason) {
   const want = [...new Set(codes.map(String))].slice(0, 100);
   if (!want.length) throw httpErr(400, 'Chưa chọn điểm bán');
   const ph = want.map(() => '?').join(',');
-  const stores = await db.all(`SELECT store_code, owner_rep, last_order FROM bi_stores WHERE store_code IN (${ph})`, want);
+  const stores = await db.all(`SELECT store_code, owner_rep, last_order FROM bi_stores WHERE store_code IN (${ph}) AND closed_id IS NULL`, want);
   const busy = new Set((await db.all(`SELECT store_code FROM bi_reminders WHERE status IN ('Mới','Đã liên hệ') AND store_code IN (${ph})`, want)).map(r => r.store_code));
   const rows = stores.filter(s => !busy.has(s.store_code)).map(s => [s.store_code, s.owner_rep || null, today(), 'Mới', String(reason || 'Cần chăm sóc').slice(0, 300), 0, s.last_order ? String(s.last_order).slice(0, 10) : null, 'cham_soc']);
   await bulk(db, 'INSERT INTO bi_reminders (store_code, rep, created_date, status, reason, days_overdue, last_order_at_create, kind) VALUES (?,?,?,?,?,?,?,?)', rows, { repeatable: false });

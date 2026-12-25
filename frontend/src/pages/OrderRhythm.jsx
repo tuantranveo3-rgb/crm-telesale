@@ -10,6 +10,7 @@ import Modal from '../components/common/Modal';
 import { StoreSkuPanel } from '../components/SkuPanels';
 import StoreFilters from '../components/StoreFilters';
 import { StoreNotes, OrderHistory } from '../components/StoreOrders';
+import { ClosureModal } from '../components/StoreClosure';
 import { BI_STATUSES, BI_STATUS_COLORS, formatDate, formatDateTime } from '../utils/constants';
 
 const PAGE_SIZE = 50;
@@ -25,6 +26,7 @@ export default function OrderRhythm() {
   const [contactStore, setContactStore] = useState(null);
   const [skuStore, setSkuStore] = useState(null);
   const [histStore, setHistStore] = useState(null);
+  const [closeStore, setCloseStore] = useState(null);
 
   const { data: st } = useQuery({ queryKey: ['bi-status'], queryFn: biApi.status, refetchInterval: (query) => (query.state.data?.running ? 3000 : false) });
   const { data: rem } = useQuery({ queryKey: ['bi-tasks-summary'], queryFn: biApi.tasksSummary, retry: false });
@@ -33,7 +35,7 @@ export default function OrderRhythm() {
     queryFn: () => biApi.stores({ channel: channel || undefined, q: q || undefined, rep: rep || undefined }),
   });
 
-  const refreshAll = () => { qc.invalidateQueries({ queryKey: ['bi-status'] }); ['bi-filters', 'bi-tasks', 'bi-orders', 'bi-report', 'bi-insights', 'bi-sku-ops'].forEach(k => qc.invalidateQueries({ queryKey: [k] })); qc.invalidateQueries({ queryKey: ['bi-stores'] }); };
+  const refreshAll = () => { qc.invalidateQueries({ queryKey: ['bi-status'] }); ['bi-filters', 'bi-closures', 'bi-tasks', 'bi-orders', 'bi-report', 'bi-insights', 'bi-sku-ops'].forEach(k => qc.invalidateQueries({ queryKey: [k] })); qc.invalidateQueries({ queryKey: ['bi-stores'] }); };
 
   const mutSync = useMutation({
     mutationFn: biApi.sync,
@@ -122,7 +124,7 @@ export default function OrderRhythm() {
       )}
 
       {/* Thẻ tóm tắt theo trạng thái — bấm để lọc */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         {BI_STATUSES.map(s => (
           <button key={s} onClick={() => { setStatus(status === s ? '' : s); setPage(1); }}
             className={`card text-left transition ${status === s ? 'ring-2 ring-primary-500' : 'hover:shadow'}`}>
@@ -137,7 +139,7 @@ export default function OrderRhythm() {
           <StoreFilters all value={{ rep, chain: channel }} onChange={v => { setRep(v.rep); setChannel(v.chain); setPage(1); }} />
           <input className="input w-full sm:w-56" placeholder="Tìm tên / mã điểm bán..." value={q} onChange={e => { setQ(e.target.value); setPage(1); }} />
           <div className="text-xs text-gray-500 flex items-center">
-            Đến hạn = đã qua ≥90% chu kỳ · Trễ đơn = quá 1,5 chu kỳ · Ngưng đặt = quá 4 chu kỳ (tối thiểu 90 ngày)
+            Đến hạn = đã qua ≥90% chu kỳ · Trễ đơn = quá 1,5 chu kỳ · Ngưng đặt = quá 4 chu kỳ (tối thiểu 90 ngày) · Ngừng hoạt động = quản lý đã duyệt
           </div>
         </div>
       </div>
@@ -146,7 +148,7 @@ export default function OrderRhythm() {
         <div className="flex items-center justify-center h-40"><div className="w-8 h-8 border-4 border-primary-600 border-t-transparent rounded-full animate-spin" /></div>
       ) : (
         <>
-          <BiStoreTable stores={pageRows} reps={canManage ? data?.reps : undefined} onAssign={canManage ? handleAssign : undefined} onContacts={setContactStore} onPickSku={setSkuStore} onHistory={setHistStore} />
+          <BiStoreTable stores={pageRows} reps={canManage ? data?.reps : undefined} onAssign={canManage ? handleAssign : undefined} onContacts={setContactStore} onPickSku={setSkuStore} onHistory={setHistStore} onClose={setCloseStore} />
           {totalPages > 1 && (
             <div className="flex items-center justify-between text-sm text-gray-600">
               <span>{filtered.length} điểm bán · trang {page}/{totalPages}</span>
@@ -164,6 +166,7 @@ export default function OrderRhythm() {
       <Modal open={!!skuStore} onClose={() => setSkuStore(null)} title={skuStore ? `SKU — ${skuStore.store_name}` : ""} size="xl">
         {skuStore && <StoreSkuPanel store={skuStore} onClose={() => setSkuStore(null)} />}
       </Modal>
+      {closeStore && <ClosureModal store={closeStore} reasons={data?.close_reasons} onClose={() => setCloseStore(null)} />}
       {contactStore && <StoreContactsModal store={contactStore} onClose={() => { setContactStore(null); qc.invalidateQueries({ queryKey: ['bi-stores'] }); }} />}
     </div>
   );

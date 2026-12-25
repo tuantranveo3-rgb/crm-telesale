@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { path: '/pipeline', icon: '💼', label: 'Pipeline' },
   { path: '/reminders', icon: '☎️', label: 'Nhắc đơn', remBadge: true },
   { path: '/order-rhythm', icon: '📦', label: 'Nhịp đặt đơn' },
+  { path: '/store-closures', icon: '⛔', label: 'Điểm bán ngừng', closeBadge: true },
   { path: '/sale-kpi', icon: '🎯', label: 'KPI Sale' },
   { path: '/bi-reports', icon: '📑', label: 'Báo cáo BI' },
   { path: '/reports', icon: '📈', label: 'Báo cáo cuộc gọi' },
@@ -120,6 +121,11 @@ export default function Layout({ children }) {
                 {item.remBadge && remCount > 0 && (
                   <span className="bg-red-500 text-white text-xs rounded-full min-w-[20px] h-5 flex items-center justify-center px-1.5 font-bold">
                     {remCount > 99 ? '99+' : remCount}
+                  </span>
+                )}
+                {item.closeBadge && rem?.closures_pending > 0 && (
+                  <span title="Đề xuất ngừng chờ duyệt" className="bg-red-500 text-white text-xs rounded-full min-w-[20px] h-5 flex items-center justify-center px-1.5 font-bold">
+                    {rem.closures_pending > 99 ? '99+' : rem.closures_pending}
                   </span>
                 )}
                 {item.badge && badgeCount > 0 && (

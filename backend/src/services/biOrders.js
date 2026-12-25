@@ -121,7 +121,7 @@ async function storeOrders(db, code) {
  */
 async function coverage(db) {
   await ensureTables(db);
-  const stores = await db.all('SELECT store_code, store_name, chain, owner_rep, last_order FROM bi_stores');
+  const stores = await db.all('SELECT store_code, store_name, chain, owner_rep, last_order, closed_id FROM bi_stores');
   const asOf = stores.reduce((m, s) => (String(s.last_order || '') > m ? String(s.last_order).slice(0, 10) : m), '');
   if (!asOf) return { as_of: null, stores: new Map(), chains: new Map() };
   const from = new Date(Date.parse(asOf) - 90 * 86_400_000).toISOString().slice(0, 10);
@@ -130,7 +130,7 @@ async function coverage(db) {
   for (const l of await db.all('SELECT chain, sku FROM bi_chain_listing')) { if (!listed.has(l.chain)) listed.set(l.chain, new Set()); listed.get(l.chain).add(l.sku); }
   for (const r of await db.all('SELECT store_code, sku, last_date, qty_90d FROM bi_store_sku')) { if (!mine.has(r.store_code)) mine.set(r.store_code, new Map()); mine.get(r.store_code).set(r.sku, r); }
   const sells = (r) => r.qty_90d > 0;
-  const active = stores.filter(s => s.chain && String(s.last_order) > from);
+  const active = stores.filter(s => s.chain && !s.closed_id && String(s.last_order) > from);
   for (const s of active) {
     if (!chains.has(s.chain)) chains.set(s.chain, { chain: s.chain, stores: 0, selling: new Map(), best: 0 });
     const c = chains.get(s.chain), have = [...(mine.get(s.store_code) || new Map()).values()].filter(sells);

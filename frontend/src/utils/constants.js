@@ -61,13 +61,14 @@ export const STAGE_COLORS = {
 };
 
 // Nhịp đặt đơn (BI)
-export const BI_STATUSES = ['Ngưng đặt', 'Trễ đơn', 'Đến hạn', 'Đúng nhịp', 'Ít dữ liệu'];
+export const BI_STATUSES = ['Ngưng đặt', 'Trễ đơn', 'Đến hạn', 'Đúng nhịp', 'Ít dữ liệu', 'Ngừng hoạt động'];
 export const BI_STATUS_COLORS = {
   'Đúng nhịp': 'badge-green',
   'Đến hạn': 'badge-yellow',
   'Trễ đơn': 'badge-red',
   'Ngưng đặt': 'badge-gray',
   'Ít dữ liệu': 'badge-blue',
+  'Ngừng hoạt động': 'badge-gray',
 };
 export const DELIVERY_OUTCOMES = {
   on_time: { label: 'Đúng hạn', cls: 'badge-green' },

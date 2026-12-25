@@ -18,6 +18,7 @@ import Reminders from './pages/Reminders';
 import Insights from './pages/Insights';
 import SkuOps from './pages/SkuOps';
 import BiReports from './pages/BiReports';
+import StoreClosures from './pages/StoreClosures';
 
 function ProtectedRoute({ children, adminOnly }) {
   const { user, loading, isAdmin } = useAuth();
@@ -54,6 +55,7 @@ export default function App() {
           <Route path="/bi-reports" element={<ProtectedRoute><BiReports /></ProtectedRoute>} />
           <Route path="/sku-ops" element={<ProtectedRoute><SkuOps /></ProtectedRoute>} />
           <Route path="/reminders" element={<ProtectedRoute><Reminders /></ProtectedRoute>} />
+          <Route path="/store-closures" element={<ProtectedRoute><StoreClosures /></ProtectedRoute>} />
           <Route path="/sale-kpi" element={<ProtectedRoute><SaleKpi /></ProtectedRoute>} />
           <Route path="/reports" element={<ProtectedRoute><Reports /></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/" replace />} />
