@@ -299,9 +299,9 @@ const FLAG_LABEL = { dang_ban: 'Đang bán', cham: 'Chậm', it_mua: 'Ít mua', 
  */
 async function missingSkus(db, store, haveSet) {
   if (!store.chain) return { source: null, gaps: [] };
-  const total = (await db.get('SELECT COUNT(*) AS c FROM bi_stores WHERE chain = ?', [store.chain])).c;
+  const total = (await db.get('SELECT COUNT(*) AS c FROM bi_stores WHERE chain = ? AND closed_id IS NULL', [store.chain])).c;
   const pen = await db.all(`SELECT s.sku, COUNT(DISTINCT s.store_code) AS n, SUM(s.rev_12m) AS rev, n.name, n.grp
-    FROM bi_store_sku s JOIN bi_stores b ON b.store_code = s.store_code AND b.chain = ?
+    FROM bi_store_sku s JOIN bi_stores b ON b.store_code = s.store_code AND b.chain = ? AND b.closed_id IS NULL
     LEFT JOIN bi_sku_names n ON n.sku = s.sku GROUP BY s.sku`, [store.chain]);
   const penBy = new Map(pen.map(p => [p.sku, p]));
   const listed = (await db.all('SELECT sku FROM bi_chain_listing WHERE chain = ?', [store.chain])).map(r => r.sku);
@@ -362,8 +362,8 @@ async function chainSkus(db, channels) {
   await ensureTables(db);
   if (!channels.length) return { stores: 0, rows: [] };
   const ph = channels.map(() => '?').join(',');
-  const stores = (await db.get(`SELECT COUNT(*) AS c FROM bi_stores WHERE chain IN (${ph})`, channels)).c;
-  const rows = await db.all(`SELECT s.*, n.name, n.grp FROM bi_store_sku s JOIN bi_stores b ON b.store_code = s.store_code AND b.chain IN (${ph})
+  const stores = (await db.get(`SELECT COUNT(*) AS c FROM bi_stores WHERE chain IN (${ph}) AND closed_id IS NULL`, channels)).c;
+  const rows = await db.all(`SELECT s.*, n.name, n.grp, b.closed_id FROM bi_store_sku s JOIN bi_stores b ON b.store_code = s.store_code AND b.chain IN (${ph})
     LEFT JOIN bi_sku_names n ON n.sku = s.sku`, channels);
   const now = todayMs();
   const by = new Map();
@@ -372,6 +372,7 @@ async function chainSkus(db, channels) {
     let a = by.get(r.sku);
     if (!a) { a = { sku: r.sku, name: r.name || r.sku, grp: r.grp, stores_12m: 0, stores_active: 0, stores_slow: 0, qty_12m: 0, rev_12m: 0, qty_90d: 0, qty_p90d: 0 }; by.set(r.sku, a); }
     a.stores_12m++; a.qty_12m += r.qty_12m; a.rev_12m += r.rev_12m; a.qty_90d += r.qty_90d; a.qty_p90d += r.qty_p90d;
+    if (r.closed_id) continue;   // điểm đã ngừng: giữ doanh số cũ, không tính vào độ phủ
     if (f === 'cham') a.stores_slow++; else if (f !== 'it_mua') a.stores_active++;
   }
   const out = [...by.values()].map(a => ({

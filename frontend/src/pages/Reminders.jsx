@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import StoreContactsModal from '../components/StoreContactsModal';
 import StoreFilters from '../components/StoreFilters';
 import { StoreNotes, OrderHistory, CoverageText } from '../components/StoreOrders';
+import { ClosureFields, useClosureRefresh } from '../components/StoreClosure';
 import { formatDate, formatShortMoney } from '../utils/constants';
 
 const TABS = [
@@ -20,17 +21,21 @@ const CLS_TIP = 'Hạng theo doanh thu 12 tháng: A = nhóm tạo 80% doanh thu,
 const STATUS_BADGE = { 'Mới': 'badge-red', 'Đã liên hệ': 'badge-yellow', 'Đã ra đơn': 'badge-green', 'Đã đóng': 'badge-gray', 'Bỏ qua': 'badge-gray' };
 const today = () => new Date().toISOString().slice(0, 10);
 
-function LogForm({ task, results, onDone }) {
+function LogForm({ task, results, reasons, onDone }) {
+  const { canManage } = useAuth();
+  const refreshClosures = useClosureRefresh();
+  const [closure, setClosure] = useState({ reason: '', reopen_date: '' });
   const [result, setResult] = useState('hen_dat');
   const [note, setNote] = useState('');
   const [callback, setCallback] = useState('');
   const [busy, setBusy] = useState(false);
+  const closing = result === 'dong_cua' && !task.closure;
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
     try {
-      await biApi.logTask(task.id, { result, note, callback_date: result === 'goi_lai' ? callback : null });
-      toast.success('Đã ghi kết quả'); onDone();
+      await biApi.logTask(task.id, { result, note, callback_date: result === 'goi_lai' ? callback : null, closure: closing ? { reason: closure.reason, reopen_date: closure.reopen_date || null } : undefined });
+      toast.success(closing && !canManage ? 'Đã ghi kết quả, chờ quản lý duyệt ngừng' : 'Đã ghi kết quả'); if (closing) refreshClosures(); onDone();
     } catch (x) { toast.error(x.message || 'Không lưu được'); } finally { setBusy(false); }
   };
   return (
@@ -39,9 +44,10 @@ function LogForm({ task, results, onDone }) {
         {Object.entries(results).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
       </select>
       {result === 'goi_lai' ? <input type="date" className="input" min={today()} value={callback} onChange={e => setCallback(e.target.value)} required /> : <div />}
-      <input className="input" placeholder="Ghi chú (tuỳ chọn)" value={note} onChange={e => setNote(e.target.value)} />
+      <input className="input" placeholder={closing && closure.reason === 'khac' ? 'Ghi rõ lý do' : 'Ghi chú (tuỳ chọn)'} required={closing && closure.reason === 'khac'} value={note} onChange={e => setNote(e.target.value)} />
       <button className="btn-primary btn-sm" disabled={busy}>{busy ? 'Đang lưu...' : 'Lưu kết quả'}</button>
-      <p className="md:col-span-4 text-xs text-gray-500">Khi BI ghi nhận đơn mới của điểm bán sau ngày nhắc, việc này tự chuyển sang "Đã ra đơn".</p>
+      {closing && <div className="md:col-span-4 grid grid-cols-1 md:grid-cols-2 gap-2"><ClosureFields reasons={reasons} value={closure} onChange={setClosure} /></div>}
+      <p className="md:col-span-4 text-xs text-gray-500">{result === 'dong_cua' ? (canManage ? 'Điểm bán được đánh dấu ngừng ngay và không bị nhắc nữa. ' : 'Việc này đóng lại và gửi quản lý duyệt. Trong lúc chờ, điểm bán không bị nhắc thêm.') : 'Khi BI ghi nhận đơn mới của điểm bán sau ngày nhắc, việc này tự chuyển sang "Đã ra đơn".'}</p>
     </form>
   );
 }
@@ -74,7 +80,7 @@ function Brief({ code }) {
   );
 }
 
-function TaskCard({ t, results, onChanged, onContacts }) {
+function TaskCard({ t, results, reasons, onChanged, onContacts }) {
   const [logging, setLogging] = useState(false);
   const [brief, setBrief] = useState(false);
   const isOpen = t.status === 'Mới' || t.status === 'Đã liên hệ';
@@ -92,6 +98,7 @@ function TaskCard({ t, results, onChanged, onContacts }) {
             <span className="badge-teal">{t.chain}</span>
             {t.kind === 'cham_soc' && <span className="badge-blue">Chăm sóc</span>}
             <span className={STATUS_BADGE[t.status] || 'badge-gray'}>{t.status}</span>
+            {t.closure && <span className="badge-gray" title={t.closure.reason_label}>{t.closure.status === 'cho_duyet' ? 'Chờ duyệt ngừng' : 'Ngừng hoạt động'}</span>}
             {t.overdue_callback && <span className="badge-red">Đến hẹn gọi lại</span>}
           </div>
           <div className="text-xs text-gray-500 mt-1">
@@ -141,7 +148,7 @@ function TaskCard({ t, results, onChanged, onContacts }) {
           <button className="btn-secondary btn-sm" onClick={dismiss}>Bỏ qua</button>
         </div>
       )}
-      {logging && <LogForm task={t} results={results} onDone={() => { setLogging(false); onChanged(); }} />}
+      {logging && <LogForm task={t} results={results} reasons={reasons} onDone={() => { setLogging(false); onChanged(); }} />}
     </div>
   );
 }
@@ -231,7 +238,7 @@ export default function Reminders() {
         </div>
       ) : (
         <div className="space-y-3">
-          {tasks.map(t => <TaskCard key={t.id} t={t} results={results} onChanged={refresh} onContacts={setContactTask} />)}
+          {tasks.map(t => <TaskCard key={t.id} t={t} results={results} reasons={data?.close_reasons} onChanged={refresh} onContacts={setContactTask} />)}
         </div>
       )}
       {canManage && <LoopStats />}

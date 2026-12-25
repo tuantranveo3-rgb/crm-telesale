@@ -62,7 +62,7 @@ function Debt({ d }) {
   return <span className={d.overdue > 0 ? 'text-xs font-medium text-red-600' : 'text-xs'} title={`Dư nợ ${formatShortMoney(d.total)}, quá hạn ${formatShortMoney(d.overdue)}`}>{formatShortMoney(d.overdue > 0 ? d.overdue : d.total)}{d.overdue > 0 && ' QH'}</span>;
 }
 
-export default function BiStoreTable({ stores, showChain = true, onPickStore, onPickSku, reps, onAssign, onContacts, onHistory }) {
+export default function BiStoreTable({ stores, showChain = true, onPickStore, onPickSku, reps, onAssign, onContacts, onHistory, onClose }) {
   if (!stores?.length) return <p className="text-gray-400 text-sm text-center py-8">Không có điểm bán nào</p>;
   return (
     <div className="table-container">
@@ -104,7 +104,10 @@ export default function BiStoreTable({ stores, showChain = true, onPickStore, on
                 {s.expected_next ? formatDate(s.expected_next) : <span className="text-gray-300">—</span>}
                 {s.days_overdue > 0 && <div className="text-xs text-red-600">trễ {s.days_overdue} ngày</div>}
               </td>
-              <td><span className={BI_STATUS_COLORS[s.status] || 'badge-gray'}>{s.status}</span></td>
+              <td><span className={BI_STATUS_COLORS[s.status] || 'badge-gray'}>{s.status}</span>
+                {s.closure && <div className="text-xs text-gray-600 max-w-[160px]" title={s.closure.note || ''}>{s.closure.status === 'cho_duyet' ? 'Chờ duyệt ngừng: ' : ''}{s.closure.reason_label}{s.closure.reopen_date ? `, dự kiến mở ${formatDate(s.closure.reopen_date)}` : ''}</div>}
+                {onClose && s.can_open && !s.closure && <button type="button" className="block text-xs text-primary-700 hover:underline whitespace-nowrap" onClick={() => onClose(s)}>Đánh dấu ngừng</button>}
+              </td>
               <td><OwnerCell s={s} reps={reps} onAssign={onAssign} /></td>
               <td>
                 <button type="button" onClick={onContacts ? () => onContacts(s) : undefined} className={`text-xs ${s.contacts ? 'text-primary-600' : 'text-red-500'}`}>

@@ -198,7 +198,7 @@ async function frequency(db, { rep, chain }) {
   if (!lastDay) return { empty: true, rows: [], months: [] };
   const last = String(lastDay).slice(0, 7), months = Array.from({ length: 6 }, (_, i) => addYm(last, i - 5));
   const rc = scope(rep, chain, CHAIN_OF_STORE);
-  const stores = await db.all(`SELECT b.store_code, b.store_name, b.chain, b.last_order, b.cycle_days, b.revenue_12m, b.owner_rep, r.name AS rep_name
+  const stores = await db.all(`SELECT b.store_code, b.store_name, b.chain, b.last_order, b.cycle_days, b.revenue_12m, b.owner_rep, b.closed_id, r.name AS rep_name
     FROM bi_stores b LEFT JOIN bi_reps r ON r.code = b.owner_rep WHERE ${rc.sql}`, rc.args);
   const cnt = await db.all(`SELECT d.store_code, substr(d.day, 1, 7) AS ym, COUNT(*) AS n, SUM(d.revenue) AS rev FROM bi_store_day d JOIN bi_stores b ON b.store_code = d.store_code
     WHERE d.revenue > 0 AND d.day >= ? AND ${rc.sql} GROUP BY d.store_code, substr(d.day, 1, 7)`, [`${months[0]}-01`, ...rc.args]);
@@ -208,7 +208,7 @@ async function frequency(db, { rep, chain }) {
     const c = by.get(s.store_code) || new Map(), counts = months.map(k => c.get(k)?.n || 0);
     const total = counts.reduce((a, b) => a + b, 0), rev = [...c.values()].reduce((a, x) => a + x.rev, 0);
     const full = counts.slice(0, 5);   // tháng đang chạy chưa đủ ngày nên không tính vào trung bình
-    return { ...s, status: deriveStatus(s.last_order, s.cycle_days).status, counts, total, avg_month: Math.round(full.reduce((a, b) => a + b, 0) / 5 * 10) / 10, avg_value: total ? Math.round(rev / total) : null };
+    return { ...s, status: s.closed_id ? 'Ngừng hoạt động' : deriveStatus(s.last_order, s.cycle_days).status, counts, total, avg_month: Math.round(full.reduce((a, b) => a + b, 0) / 5 * 10) / 10, avg_value: total ? Math.round(rev / total) : null };
   }).sort((a, b) => b.revenue_12m - a.revenue_12m);
   return {
     as_of: String(lastDay).slice(0, 10), months, rows,

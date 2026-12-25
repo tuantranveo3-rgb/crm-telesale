@@ -34,12 +34,12 @@ function ensureTables(db) {
 /** Map(store_code → { risk: [], add: [] }) cho mọi điểm bán còn mua trong 90 ngày. Đọc một lần, không truy vấn từng điểm. */
 async function compute(db) {
   await ensureTables(db);
-  const stores = await db.all('SELECT store_code, store_name, chain, last_order, owner_rep FROM bi_stores');
+  const stores = await db.all('SELECT store_code, store_name, chain, last_order, owner_rep, closed_id FROM bi_stores');
   const rows = await db.all('SELECT store_code, sku, last_date, rev_90d, n_270, rev_270, skipped FROM bi_store_sku');
   const names = new Map((await db.all('SELECT sku, name FROM bi_sku_names')).map(r => [r.sku, r.name]));
   const asOf = stores.reduce((m, s) => String(s.last_order || '') > m ? String(s.last_order).slice(0, 10) : m, '');
   const activeFrom = asOf ? new Date(Date.parse(asOf) - 90 * DAY).toISOString().slice(0, 10) : '';
-  const active = new Map(stores.filter(s => String(s.last_order || '') > activeFrom).map(s => [s.store_code, s]));
+  const active = new Map(stores.filter(s => !s.closed_id && String(s.last_order || '') > activeFrom).map(s => [s.store_code, s]));
   const listed = new Map();
   for (const l of await db.all('SELECT chain, sku FROM bi_chain_listing')) { if (!listed.has(l.chain)) listed.set(l.chain, new Set()); listed.get(l.chain).add(l.sku); }
   const chainN = new Map(), sell = new Map(), reg = new Map(), own = new Map();
