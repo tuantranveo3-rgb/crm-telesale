@@ -12,9 +12,10 @@ const biReports = require('../services/biReports');
 const biReportsMore = require('../services/biReportsMore');
 const biOrders = require('../services/biOrders');
 const biClosures = require('../services/biClosures');
+const biCare = require('../services/biCare');
 
 const REPORTS = { ...biReportsMore, sales: biReports.sales, frequency: biReports.frequency, debt: biReports.debt, invoices: biReports.invoices };
-const REPORT_TYPES = ['sales', 'targets', 'orders', 'orderlines', 'skucover', 'frequency', 'delivery', 'debt', 'invoices'];
+const REPORT_TYPES = ['sales', 'targets', 'orders', 'orderlines', 'skucover', 'frequency', 'delivery', 'care', 'debt', 'invoices'];
 
 const router = express.Router();
 const FU_PREFIX = '[BI nhắc đơn]';
@@ -88,14 +89,14 @@ router.get('/stores', authenticate, async (req, res) => {
     const debts = await biSales.debtByStore(db);
     await biLoop.ensureTables(db);
     const cover = await biOrders.coverageCounts(db), notes = await biOrders.latestNotes(db);
-    const contacts = await biLoop.contactCounts(db), closures = await biClosures.activeMap(db);
+    const contacts = await biLoop.contactCounts(db), closures = await biClosures.activeMap(db), care = await biCare.summaryMap(db);
     // ghi chú và đơn cũ chỉ mở cho người phụ trách điểm bán (cùng quy tắc với canEditStore)
     const mine = canManage(req.user) || req.user.role === 'Telesale' ? null : await repOfUser(db, req.user) || '__nobody__';
     const canOpen = (r) => !mine || r.owner_rep === mine;
     const closureOf = (c, open) => (c ? { ...c, note: open ? c.note : null } : null);
     let data = rows.map(r => ({ ...bi.decorateStore(r), delivery: delivery.get(r.store_code) || null, sku: skuCounts.get(r.store_code) || null,
       rep_name: r.owner_rep ? reps.get(r.owner_rep) || r.owner_rep : null, contacts: contacts.get(r.store_code) || 0,
-      coverage: cover.get(r.store_code) || null, can_open: canOpen(r), closure: closureOf(closures.get(r.store_code), canOpen(r)), last_note: canOpen(r) ? notes.get(r.store_code) || null : null,
+      coverage: cover.get(r.store_code) || null, can_open: canOpen(r), care: care.get(r.store_code) || null, closure: closureOf(closures.get(r.store_code), canOpen(r)), last_note: canOpen(r) ? notes.get(r.store_code) || null : null,
       debt: debts.get(r.store_code) ? { total: debts.get(r.store_code).total, overdue: debts.get(r.store_code).overdue } : null }));
     const summary = { total: data.length, 'Đúng nhịp': 0, 'Đến hạn': 0, 'Trễ đơn': 0, 'Ngưng đặt': 0, 'Ít dữ liệu': 0, 'Ngừng hoạt động': 0 };
     data.forEach(s => { summary[s.status]++; });
@@ -250,7 +251,7 @@ const canEditStore = async (db, user, code) => {
   const s = await db.get('SELECT owner_rep FROM bi_stores WHERE store_code = ?', [code]);
   return !!(s && (user.role === 'Telesale' || (mine && s.owner_rep === mine)));
 };
-const prep = async () => { await bi.ensureTables(); const db = await getDb(); await biLoop.ensureTables(db); return db; };
+const prep = async () => { await bi.ensureTables(); const db = await getDb(); await biCare.ensureTables(db); return db; };
 router.get('/stores/:code/brief', authenticate, async (req, res) => {
   try { const db = await prep(); res.json(await biLoop.storeBrief(db, req.params.code)); } catch (err) { fail(res, err); }
 });
@@ -332,6 +333,15 @@ const storeGuard = (h) => async (req, res) => {
 router.get('/stores/:code/orders', authenticate, storeGuard(async (db, req, res) => res.json(await biOrders.storeOrders(db, req.params.code))));
 router.get('/stores/:code/notes', authenticate, storeGuard(async (db, req, res) => res.json({ data: await biOrders.listNotes(db, req.params.code), results: biLoop.RESULTS })));
 router.post('/stores/:code/notes', authenticate, storeGuard(async (db, req, res) => res.status(201).json(await biOrders.addNote(db, req.params.code, req.body?.note, req.user.user_id))));
+// Viếng thăm, hình trưng bày (BI) và cuộc gọi (CRM)
+router.get('/stores/:code/care', authenticate, storeGuard(async (db, req, res) => res.json(await biCare.storeCare(db, req.params.code))));
+router.get('/care/shops/:shop', authenticate, async (req, res) => {
+  try {
+    const db = await prep(), mine = canManage(req.user) ? null : await repOfUser(db, req.user);
+    // Telesale được mở mọi điểm bán nên cũng xem được mọi cửa hàng
+    res.json(await biCare.shopCare(db, req.params.shop, canManage(req.user) || req.user.role === 'Telesale' ? null : mine || '__nobody__'));
+  } catch (err) { fail(res, err); }
+});
 router.delete('/notes/:id', authenticate, async (req, res) => {
   try { const db = await prep(); await biOrders.deleteNote(db, req.params.id, req.user, canManage(req.user)); res.json({ message: 'Đã xóa' }); } catch (err) { fail(res, err); }
 });

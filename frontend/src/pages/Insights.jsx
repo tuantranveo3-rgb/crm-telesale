@@ -17,6 +17,8 @@ const STORE_COLS = {
   risk: [['Tiền hàng chưa về', r => <strong>{formatShortMoney(r.at_risk)}</strong>], ['Chưa đặt', r => `${r.days_since} ngày`], ['Nhịp đặt', r => r.cycle_days ? `~${Math.round(r.cycle_days)} ngày` : '—'], ['Nợ quá hạn', r => r.overdue > 0 ? <span className="text-red-600">{formatShortMoney(r.overdue)}</span> : '—']],
   delta: [['3 tháng trước', r => formatShortMoney(r.prev)], ['3 tháng gần nhất', r => formatShortMoney(r.cur)], ['Chênh lệch', r => delta(r.delta)], ['Trạng thái', r => r.status]],
   debt: [['Nợ quá hạn', r => <strong className="text-red-600">{formatShortMoney(r.overdue)}</strong>], ['Doanh thu 3 tháng', r => formatShortMoney(r.cur)], ['Trạng thái đặt hàng', r => r.status]],
+  care: [['Doanh thu 3 tháng', r => <strong>{formatShortMoney(r.cur)}</strong>], ['Ghé gần nhất', r => (r.last_visit ? formatDate(r.last_visit) : 'Chưa ghi nhận')], ['Gọi gần nhất', r => (r.last_call ? formatDate(r.last_call) : 'Chưa ghi nhận')], ['Trạng thái', r => r.status]],
+  care_delta: [['3 tháng trước', r => formatShortMoney(r.prev)], ['3 tháng gần nhất', r => formatShortMoney(r.cur)], ['Chênh lệch', r => delta(r.delta)], ['Số lần ghé', r => r.visits], ['Ghé gần nhất', r => (r.last_visit ? formatDate(r.last_visit) : '—')]],
   phone: [['Doanh thu 3 tháng', r => formatShortMoney(r.cur)], ['Trạng thái', r => r.status]],
 };
 

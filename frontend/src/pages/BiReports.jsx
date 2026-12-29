@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import StoreFilters from '../components/StoreFilters';
 import { PAGE, monthLabel, int, has, Pct, Card, Buttons, More, Gate, useReport, ExportButton } from '../components/ReportParts';
 import { TargetsReport, OrdersReport, SkuCoverReport, DeliveryReport } from '../components/MoreReports';
+import { CareReport } from '../components/StoreCare';
 import { formatDate, formatShortMoney, BI_STATUS_COLORS } from '../utils/constants';
 
 const TABS = [
@@ -12,6 +13,7 @@ const TABS = [
   ['orders', 'Đơn hàng (PO)', 'Từng đơn đã giao trong tháng, số lượng và SKU trong đơn'],
   ['skucover', 'Độ phủ SKU', 'Mỗi điểm đang bán bao nhiêu SKU trên tổng SKU của hệ thống, còn thiếu mã nào'],
   ['frequency', 'Tần suất đặt hàng', 'Số lần đặt mỗi tháng của từng điểm bán'],
+  ['care', 'Chăm sóc điểm bán', 'Số lượt ghé so với kế hoạch, cửa hàng có hình trưng bày và số cuộc gọi'],
   ['delivery', 'Giao hàng', 'Tỷ lệ giao trễ và danh sách vận đơn trễ'],
   ['debt', 'Công nợ', 'Hóa đơn còn nợ và quá hạn'],
 ];
@@ -201,7 +203,7 @@ function DebtReport({ rep, chain }) {
   );
 }
 
-const REPORTS = { sales: SalesReport, targets: TargetsReport, orders: OrdersReport, skucover: SkuCoverReport, frequency: FrequencyReport, delivery: DeliveryReport, debt: DebtReport };
+const REPORTS = { sales: SalesReport, targets: TargetsReport, orders: OrdersReport, skucover: SkuCoverReport, frequency: FrequencyReport, care: CareReport, delivery: DeliveryReport, debt: DebtReport };
 
 export default function BiReports() {
   const { canManage } = useAuth();

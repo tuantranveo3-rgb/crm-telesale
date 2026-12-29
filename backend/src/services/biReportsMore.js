@@ -3,6 +3,7 @@ const { scope, CHAIN_OF_STORE, addYm, isYm, nowYm, vn, bad, sheets: baseSheets }
 const biOrders = require('./biOrders');
 const biSales = require('./biSales');
 const biSync = require('./biSync');
+const biCare = require('./biCare');
 
 const sum = (a, f) => a.reduce((s, x) => s + (f(x) || 0), 0);
 const rate = (a, b) => (b > 0 ? Math.round(a / b * 1000) / 10 : null);
@@ -109,6 +110,8 @@ async function delivery(db, { rep, chain, group }) {
   return { as_of: asOf, from, group: byStore ? 'store' : 'chain', total: t, rows, late };
 }
 
+const care = (db, q) => biCare.report(db, q);
+
 // ───────────────────────────── Excel ─────────────────────────────
 
 const my = (k) => k.split('-').reverse().join('/');
@@ -142,7 +145,15 @@ async function sheets(db, type, q) {
       { name: 'Van don tre', note, cols: [['Mã vận đơn', 18], ['PO', 22], ['Nơi nhận', 40], ['Hệ thống', 16], ['Tỉnh', 18], ['Ngày gửi', 12], ['Hạn', 12], ['Ngày giao', 12], ['Nguyên nhân', 26]], rows: d.late.map(r => [r.tracking_code, r.po_ref, r.store_name || r.recipient, r.chain, r.province, vn(r.ship_date), vn(r.due_date), vn(r.delivered_date), L[r.outcome]]) },
     ];
   }
+  if (type === 'care') {
+    const d = await care(db, q); if (d.empty) throw bad('Chưa có dữ liệu viếng thăm, cần đồng bộ từ BI trước');
+    const shop = d.group === 'shop';
+    return [{ name: 'Cham soc', note: `Tháng ${my(d.month)}. Viếng thăm trong BI đến ${vn(d.as_of)}, hình đến ${vn(d.photo_as_of)}. Cuộc gọi lấy từ CRM.${d.has_plan ? '' : ' BI chưa có kế hoạch viếng thăm tháng này.'}`,
+      cols: [...(shop ? [['Mã cửa hàng', 14]] : []), [{ rep: 'Người thực hiện', chain: 'Hệ thống', shop: 'Cửa hàng' }[d.group], 40], ...(shop ? [['Hệ thống', 16], ['Người trưng bày', 22], ['Mã CRM', 14], ['Ghé gần nhất', 13]] : [['Cửa hàng đã ghé', 16, 'n']]),
+        ['Lượt ghé', 10, 'n'], ['Kế hoạch (lượt)', 15, 'n'], ...(shop ? [] : [['Cửa hàng có kế hoạch', 20, 'n'], ['Đã ghé đủ', 11, 'n'], ['Chưa ghé lần nào', 16, 'n'], ['Cửa hàng có hình', 16, 'n']]), ['Cuộc gọi', 10, 'n'], ['Gọi gặp được', 13, 'n']],
+      rows: d.rows.map(r => [...(shop ? [r.key] : []), r.name, ...(shop ? [r.chain, r.rep_name, r.store_code, r.last_visit ? vn(r.last_visit) : 'Chưa ghé'] : [r.shops]), r.visits, d.has_plan ? r.plan_visits : null, ...(shop ? [] : [...(d.has_plan ? [r.plan_shops, r.plan_done, r.plan_none] : [null, null, null]), r.photo_shops]), r.calls, r.calls_ok]) }];
+  }
   return baseSheets(db, type, q);
 }
 
-module.exports = { targets, skucover, orders, orderlines, delivery, sheets };
+module.exports = { care, targets, skucover, orders, orderlines, delivery, sheets };

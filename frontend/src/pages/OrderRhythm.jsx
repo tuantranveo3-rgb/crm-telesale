@@ -10,6 +10,7 @@ import Modal from '../components/common/Modal';
 import { StoreSkuPanel } from '../components/SkuPanels';
 import StoreFilters from '../components/StoreFilters';
 import { StoreNotes, OrderHistory } from '../components/StoreOrders';
+import { StoreCare } from '../components/StoreCare';
 import { ClosureModal } from '../components/StoreClosure';
 import { BI_STATUSES, BI_STATUS_COLORS, formatDate, formatDateTime } from '../utils/constants';
 
@@ -161,7 +162,7 @@ export default function OrderRhythm() {
         </>
       )}
       <Modal open={!!histStore} onClose={() => setHistStore(null)} title={histStore ? `Ghi chú và đơn cũ: ${histStore.store_name}` : ''} size="xl">
-        {histStore && <div className="space-y-4"><StoreNotes code={histStore.store_code} /><OrderHistory code={histStore.store_code} /></div>}
+        {histStore && <div className="space-y-4"><StoreNotes code={histStore.store_code} /><StoreCare code={histStore.store_code} /><OrderHistory code={histStore.store_code} /></div>}
       </Modal>
       <Modal open={!!skuStore} onClose={() => setSkuStore(null)} title={skuStore ? `SKU — ${skuStore.store_name}` : ""} size="xl">
         {skuStore && <StoreSkuPanel store={skuStore} onClose={() => setSkuStore(null)} />}

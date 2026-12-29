@@ -163,8 +163,8 @@ async function coverageCounts(db) {
 async function listNotes(db, code) {
   await ensureTables(db);
   const own = await db.all(`SELECT n.id, n.note, n.user_id, n.created_at, u.full_name AS author FROM bi_store_notes n LEFT JOIN users u ON u.user_id = n.user_id WHERE n.store_code = ? ORDER BY n.id DESC LIMIT 100`, [code]);
-  const calls = await db.all(`SELECT r.note, r.result, r.contacted_at AS created_at, u.full_name AS author FROM bi_reminders r LEFT JOIN users u ON u.user_id = r.contacted_by
-    WHERE r.store_code = ? AND r.contacted_at IS NOT NULL AND r.result IS NOT NULL ORDER BY r.contacted_at DESC LIMIT 50`, [code]);
+  const calls = await db.all(`SELECT c.note, c.result, c.created_at, u.full_name AS author FROM bi_store_calls c LEFT JOIN users u ON u.user_id = c.user_id
+    WHERE c.store_code = ? ORDER BY c.id DESC LIMIT 50`, [code]);
   return [...own.map(n => ({ ...n, kind: 'note' })), ...calls.map(c => ({ ...c, kind: 'call' }))].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
 }
 async function addNote(db, code, text, userId) {
