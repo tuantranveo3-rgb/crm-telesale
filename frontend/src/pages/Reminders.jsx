@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import StoreContactsModal from '../components/StoreContactsModal';
 import StoreFilters from '../components/StoreFilters';
 import { StoreNotes, OrderHistory, CoverageText } from '../components/StoreOrders';
+import { StoreCare } from '../components/StoreCare';
 import { ClosureFields, useClosureRefresh } from '../components/StoreClosure';
 import { formatDate, formatShortMoney } from '../utils/constants';
 
@@ -68,6 +69,7 @@ function Brief({ code }) {
         <div><div className="text-xs text-gray-500">Công nợ</div><div className={`font-medium ${debt?.overdue > 0 ? 'text-red-600' : ''}`}>{debt ? formatShortMoney(debt.total) : 'Không có'}</div>{debt?.overdue > 0 && <div className="text-xs text-red-600">quá hạn {formatShortMoney(debt.overdue)}</div>}</div>
       </div>
       <StoreNotes code={code} />
+      <StoreCare code={code} />
       <OrderHistory code={code} />
       <div>
         <div className="text-xs font-medium text-gray-600 mb-1">Vận đơn gần đây</div>
@@ -132,7 +134,7 @@ function TaskCard({ t, results, reasons, onChanged, onContacts }) {
         <button className="text-xs text-primary-600" onClick={() => onContacts(t)}>{t.contacts.length ? 'Sửa SĐT' : '＋ Thêm SĐT'}</button>
       </div>
 
-      <div className="mt-2"><button className="text-xs text-primary-600" onClick={() => setBrief(!brief)}>{brief ? '▾ Ẩn ghi chú và lịch sử đơn' : '▸ Ghi chú và lịch sử đơn'}</button></div>
+      <div className="mt-2"><button className="text-xs text-primary-600" onClick={() => setBrief(!brief)}>{brief ? '▾ Ẩn ghi chú, viếng thăm và lịch sử đơn' : '▸ Ghi chú, viếng thăm, hình và lịch sử đơn'}</button></div>
       {brief && <Brief code={t.store_code} />}
 
       {t.result && (
@@ -194,7 +196,7 @@ export default function Reminders() {
   const { data, isLoading } = useQuery({ queryKey: ['bi-tasks', tab, f, q], queryFn: () => biApi.tasks({ status: tab, rep: f.rep || undefined, chain: f.chain || undefined, q: q || undefined }) });
   const tasks = data?.data || [];
   const results = data?.results || {};
-  const refresh = () => { qc.invalidateQueries({ queryKey: ['bi-tasks'] }); qc.invalidateQueries({ queryKey: ['bi-tasks-summary'] }); qc.invalidateQueries({ queryKey: ['bi-loop-stats'] }); };
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['bi-tasks'] }); qc.invalidateQueries({ queryKey: ['bi-tasks-summary'] }); qc.invalidateQueries({ queryKey: ['bi-loop-stats'] }); qc.invalidateQueries({ queryKey: ['bi-care'] }); qc.invalidateQueries({ queryKey: ['bi-notes'] }); };
 
   const generate = async () => {
     setGenerating(true);

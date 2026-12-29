@@ -7,6 +7,7 @@ import StoreFilters from '../components/StoreFilters';
 import StoreContactsModal from '../components/StoreContactsModal';
 import Modal from '../components/common/Modal';
 import { StoreNotes, OrderHistory } from '../components/StoreOrders';
+import { StoreCare } from '../components/StoreCare';
 import { ClosureModal, useClosureRefresh } from '../components/StoreClosure';
 import { formatDate, formatShortMoney } from '../utils/constants';
 
@@ -114,7 +115,7 @@ export default function StoreClosures() {
       )}
       {closing && <ClosureModal store={closing} reasons={data?.reasons} onClose={() => setClosing(null)} />}
       <Modal open={!!hist} onClose={() => setHist(null)} title={hist ? `Ghi chú và đơn cũ: ${hist.store_name}` : ''} size="xl">
-        {hist && <div className="space-y-4"><StoreNotes code={hist.store_code} /><OrderHistory code={hist.store_code} /></div>}
+        {hist && <div className="space-y-4"><StoreNotes code={hist.store_code} /><StoreCare code={hist.store_code} /><OrderHistory code={hist.store_code} /></div>}
       </Modal>
       {contact && <StoreContactsModal store={contact} onClose={() => { setContact(null); refresh(); }} />}
     </div>

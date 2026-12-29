@@ -252,6 +252,8 @@ SUMMARIZE(
     catch (e) { message += ` Cảnh báo — chưa cập nhật được báo cáo công nợ (giữ số lần trước): ${e.message}`; }
     try { const o = await require('./biOrders').syncOrders(db); message += ` Đơn theo PO: ${o.rows} dòng.`; }
     catch (e) { message += ` Cảnh báo — chưa cập nhật được lịch sử đơn (giữ số lần trước): ${e.message}`; }
+    try { const c = await require('./biCare').sync(db); message += ` Viếng thăm: ${c.visits} lượt ở ${c.shops} cửa hàng, ${c.photo_days} lượt có hình.`; if (c.plan_missing) message += ' Cảnh báo — BI không đọc được kế hoạch viếng thăm (giữ số lần trước).'; }
+    catch (e) { message += ` Cảnh báo — chưa cập nhật được viếng thăm và hình trưng bày (giữ số lần trước): ${e.message}`; }
     // Đóng các việc nhắc đơn đã có đơn mới
     try {
       const closed = await require('./biLoop').reconcile(db);

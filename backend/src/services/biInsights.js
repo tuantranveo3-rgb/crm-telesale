@@ -7,11 +7,13 @@ const biSync = require('./biSync');
 const biSales = require('./biSales');
 const biLoop = require('./biLoop');
 const biSkuOps = require('./biSkuOps');
+const biCare = require('./biCare');
 
 const SHRINK = 0.7;             // doanh thu 3 tháng còn dưới 70% kỳ trước = giảm mạnh
 const SHRINK_MIN = 10_000_000;  // bỏ qua điểm có doanh thu kỳ trước quá nhỏ
 const CHAIN_WARN = 0.85;        // chuỗi giảm trên 15%: 45% vẫn dưới mức đó sau 3 tháng, so với 25% ở chuỗi ổn định (đo trên lịch sử)
 const ROWS = 30;
+const CARE_DAYS = 60;           // điểm hạng A quá 60 ngày không ai ghé, không ai gọi
 
 const sum = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
 const pct = (cur, prev) => prev > 0 ? Math.round((cur - prev) / prev * 1000) / 10 : null;
@@ -76,6 +78,7 @@ async function build(db, { rep = null, chain = null } = {}) {
   const cur = sum(stores, s => s.cur), prev = sum(stores, s => s.prev);
   const row = (s) => ({ store_code: s.store_code, store_name: s.store_name, chain: s.chain, cls: s.cls, rep_name: s.rep_name, status: s.status, cur: s.cur, prev: s.prev, delta: s.delta,
     at_risk: s.at_risk, days_since: s.days_since, cycle_days: s.cycle_days, overdue: s.overdue, phones: s.phones });
+  const care = await biCare.forInsights(db, curM);
   const minImpact = Math.max(5_000_000, cur * 0.002);   // dưới 0,2% doanh thu 3 tháng thì không đáng nêu
   const insights = [];
   const add = (x) => { if (x.impact >= minImpact) insights.push(x); };
@@ -121,6 +124,7 @@ async function build(db, { rep = null, chain = null } = {}) {
     add({ id: `chain_${c.chain}`, type: 'risk', impact: -c.delta, title: `Chuỗi ${c.chain} giảm ${money(c.delta)} (${pct(c.cur, c.prev)}%)`,
       causes: [
         `${down.length}/${c.list.length} điểm bán giảm. Nhiều nhất: ${down.slice(0, 3).map(s => `${s.store_name} (−${money(s.delta)})`).join('; ')}.`,
+        ...(care && care.chains.has(c.chain) ? [`Trong ${span(curM)} vẫn có ${care.chains.get(c.chain).visits} lượt ghé ở ${care.chains.get(c.chain).shops.size} cửa hàng của chuỗi, nên hỏi người đi trưng bày về tình trạng kệ và tồn kho.`] : []),
         ...(gone.length ? [`${gone.length} điểm trong số này đã ngừng hoạt động, chiếm ${money(sum(gone, s => s.delta))} phần giảm.`] : []),
         ...(c.cur < c.prev * CHAIN_WARN ? ['Cảnh báo sớm: trước đây 45% chuỗi giảm trên 15% vẫn chưa hồi sau 3 tháng (chuỗi ổn định: 25%).'] : []),
         ...(skDown.length ? [`SKU giảm nhiều nhất 90 ngày qua (ước tính): ${skDown.map(([k, v]) => `${k} (−${money(v)})`).join(', ')}.`] : []),
@@ -163,6 +167,23 @@ async function build(db, { rep = null, chain = null } = {}) {
     causes: [`Đáng chào nhất: ${easy.slice(0, 3).map(x => `${x.sku} ở ${x.store_name} (${x.selling}/${x.total} điểm cùng chuỗi đang bán)`).join('; ')}.`,
       'Đây là nhóm dễ nhất: từng mua, và trên nửa số điểm cùng chuỗi đang bán. Khoảng một nửa thường tự nhập lại trong 90 ngày, chào hàng để không bỏ sót nửa còn lại.'],
     action: 'Chào các SKU này khi gọi nhắc đơn, rồi bấm "Đã chào" để CRM theo dõi kết quả.', formula: 'Theo mức bán giữa của các điểm cùng chuỗi và cỡ của điểm này, lấy số thấp hơn. Trước đây số thật thường cao hơn ước tính.', columns: 'sku_store', rows: easy.slice(0, ROWS), link: '/sku-ops', care: false });
+
+  // ── 6b) Chăm sóc: chỉ xét được điểm có viếng thăm theo từng cửa hàng; hệ thống mua tập trung không biết ghé cho mã nào
+  if (care) {
+    const lastCare = (s) => [care.last.get(s.store_code), care.called.get(s.store_code)].filter(Boolean).sort().pop() || null;
+    const limit = new Date(Date.parse(care.as_of) - CARE_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const cared = (s) => ({ ...row(s), last_visit: care.last.get(s.store_code) || null, last_call: care.called.get(s.store_code) || null });
+    const cold = stores.filter(s => s.cls === 'A' && !s.closed_id && !care.central.has(s.chain) && s.cur > 0 && (lastCare(s) || '') < limit).sort((a, b) => b.cur - a.cur);
+    if (cold.length) add({ id: 'no_care', type: 'risk', last: true, impact: sum(cold, s => s.cur), title: `${cold.length} điểm bán hạng A chưa ghi nhận ai ghé hoặc gọi trong ${CARE_DAYS} ngày`,
+      causes: [`Lớn nhất: ${cold.slice(0, 3).map(s => `${s.store_name} (doanh thu ${span(curM)} ${money(s.cur)})`).join('; ')}.`, 'Có thể đã có người gọi hoặc ghé mà chưa ghi lại. Không tính các hệ thống mua tập trung, vì BI ghi lượt ghé theo cửa hàng.'],
+      action: 'Gọi hoặc xếp lịch ghé, bắt đầu từ điểm doanh thu lớn. Gọi xong nhớ ghi kết quả ở trang Nhắc đơn.', formula: `Viếng thăm trong BI đến ${care.as_of.split('-').reverse().join('/')}, cuộc gọi ghi ở trang Nhắc đơn.`,
+      columns: 'care', rows: cold.slice(0, ROWS).map(cared), care: true, care_reason: `Điểm hạng A chưa ghi nhận ai ghé hoặc gọi trong ${CARE_DAYS} ngày — gọi hỏi thăm` });
+    const futile = stores.filter(s => !s.closed_id && (care.store.get(s.store_code) || 0) >= 3 && s.prev >= SHRINK_MIN && s.cur < s.prev * SHRINK).sort((a, b) => a.delta - b.delta);
+    if (futile.length) add({ id: 'visited_falling', type: 'risk', impact: -sum(futile, s => s.delta), title: `${futile.length} điểm bán được ghé đều nhưng doanh thu vẫn giảm trên 30%, mất ${money(sum(futile, s => s.delta))}`,
+      causes: [`Giảm nhiều nhất: ${futile.slice(0, 3).map(s => `${s.store_name} (−${money(s.delta)}, ghé ${care.store.get(s.store_code)} lần)`).join('; ')}.`, 'Nguyên nhân có thể không nằm ở việc chăm sóc. Xem hình trưng bày và tồn kho trước khi xếp thêm lịch ghé.'],
+      action: 'Hỏi người đi trưng bày: còn hàng trên kệ không, có đứt mã nào, đối thủ có thêm kệ không.', formula: `Ghé từ 3 lần trong ${span(curM)}; doanh thu ${periods}, điểm từng mua từ 10 triệu trở lên.`,
+      columns: 'care_delta', rows: futile.slice(0, ROWS).map(s => ({ ...cared(s), visits: care.store.get(s.store_code) })), care: true, care_reason: 'Điểm được ghé đều nhưng doanh thu giảm trên 30% — hỏi tình trạng kệ và tồn kho' });
+  }
 
   // ── 7) Thiếu SĐT ở điểm lớn: chặn cả vòng nhắc đơn
   const big = stores.filter(s => !s.closed_id && s.cls === 'A'), noPhone = big.filter(s => !s.phones).sort((a, b) => b.revenue_12m - a.revenue_12m);
@@ -213,7 +234,7 @@ async function build(db, { rep = null, chain = null } = {}) {
   ].filter(Boolean);
 
   const rank = { risk: 0, opportunity: 1 };
-  insights.sort((a, b) => rank[a.type] - rank[b.type] || b.impact - a.impact);
+  insights.sort((a, b) => rank[a.type] - rank[b.type] || !!a.last - !!b.last || b.impact - a.impact);   // last: impact là doanh thu của điểm, không phải tiền đang mất
   const staleDays = Math.round((Date.parse(today) - Date.parse(asOf)) / 86_400_000);
   return {
     as_of: asOf, stale_days: staleDays, periods, headline, totals: { cur, prev, delta: cur - prev, pct: pct(cur, prev), parts },

@@ -54,6 +54,14 @@ function ensureTables(db) {
       contacted_at DATETIME, contacted_by INTEGER, result TEXT, note TEXT, callback_date DATE,
       order_date DATE, closed_at DATETIME)`);
     await db.run('CREATE INDEX IF NOT EXISTS idx_bi_rem_store ON bi_reminders(store_code, status)');
+    // mỗi lần gọi một dòng: bi_reminders chỉ giữ kết quả lần gọi cuối nên không đếm được số cuộc gọi
+    await db.run(`CREATE TABLE IF NOT EXISTS bi_store_calls (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, store_code TEXT NOT NULL, day DATE NOT NULL, user_id INTEGER, result TEXT, note TEXT, task_id INTEGER, created_at DATETIME NOT NULL)`);
+    await db.run('CREATE INDEX IF NOT EXISTS idx_bi_store_calls ON bi_store_calls(store_code, day)');
+    // các lần gọi ghi trước khi có bảng này
+    await db.run(`INSERT INTO bi_store_calls (store_code, day, user_id, result, note, task_id, created_at)
+      SELECT r.store_code, date(r.contacted_at, '+7 hours'), r.contacted_by, r.result, r.note, r.id, r.contacted_at FROM bi_reminders r
+      WHERE r.contacted_at IS NOT NULL AND r.result IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bi_store_calls c WHERE c.task_id = r.id)`);
     // kind: 'nhac' = nhắc đơn theo nhịp; 'cham_soc' = giao từ trang Nhận định (không tính vào tỷ lệ ra đơn)
     try { await db.run("ALTER TABLE bi_reminders ADD COLUMN kind TEXT DEFAULT 'nhac'"); } catch {}
   })().catch(e => { ensured = null; throw e; });
@@ -240,6 +248,7 @@ async function logResult(db, id, user, { result, note, callback_date, closure },
   const status = closing ? 'Đã đóng' : 'Đã liên hệ';
   await db.run('UPDATE bi_reminders SET status=?, result=?, note=?, callback_date=?, contacted_at=?, contacted_by=?, closed_at=? WHERE id=?',
     [status, result, (note || '').trim() || null, callback_date || null, new Date().toISOString(), userId, closing ? new Date().toISOString() : null, id]);
+  await db.run('INSERT INTO bi_store_calls (store_code, day, user_id, result, note, task_id, created_at) VALUES (?,?,?,?,?,?,?)', [r.store_code, today(), userId, result, (note || '').trim() || null, id, new Date().toISOString()]);
   await reconcile(db);
   return { status };
 }

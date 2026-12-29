@@ -1,4 +1,5 @@
 import { CoverageText } from './StoreOrders';
+import { CareText } from './StoreCare';
 import { BI_STATUS_COLORS, formatDate, formatShortMoney } from '../utils/constants';
 
 // Biểu đồ cột mini 12 tháng doanh thu của điểm bán
@@ -91,7 +92,8 @@ export default function BiStoreTable({ stores, showChain = true, onPickStore, on
               <td>
                 <div className="font-medium">{s.store_name}</div>
                 <div className="text-xs font-mono text-gray-400">{s.store_code}</div>
-                {onHistory && s.can_open && <button type="button" className="text-xs text-primary-700 hover:underline whitespace-nowrap" onClick={() => onHistory(s)}>{s.last_note ? `Ghi chú (${s.last_note.n}), đơn cũ` : 'Ghi chú, đơn cũ'}</button>}
+                {onHistory && s.can_open && <button type="button" className="text-xs text-primary-700 hover:underline whitespace-nowrap" onClick={() => onHistory(s)}>{s.last_note ? `Ghi chú (${s.last_note.n}), đơn cũ, hình` : 'Ghi chú, đơn cũ, hình'}</button>}
+                {onHistory && <CareText c={s.care} />}
                 {s.last_note && onHistory && <div className="text-xs text-gray-600 max-w-[220px] truncate" title={s.last_note.note}>{s.last_note.note}</div>}
               </td>
               {showChain && <td><span className="badge-teal">{s.chain}</span></td>}
